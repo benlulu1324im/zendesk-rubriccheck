@@ -1,20 +1,18 @@
-# RubricCheck QA — Status
-- **Last Updated:** 2026-11-25 02:46
-- **Current Phase:** Phase 4 (95%)
+# RubricCheck QA (Lu Flow) — Status
+- **Last Updated:** 2026-11-30 01:09
+- **Current Phase:** Stage 1 Complete (100% of Stage 1 · Ready for Stage 2)
 - **Health:** GREEN
-- **Guardrails Check:** Zendesk OAuth 2.0 | Paid Gemini Decisions API (Zero-Training, RAM-only) | Auto-Redact OFF by default (Opt-in >=0.95 + Admin Irreversible Confirm) | Paddle Sandbox ONLY & Shared Account Isolated (0 Live calls)
+- **Guardrails Check:** Firestore `rubriccheck-prod` (Zero Ticket Content Storage) | Paid `gemini-decision-1` + `gemini-3.5-flash-lite` emergency fallback (cap 200/day, 1h alert -> `support@luflow.dev`) | Auto-Redact OFF by default (>=0.95) | Paddle Sandbox ONLY | Zero changes to `luflow.dev` / Cloudflare
 - **Completed:**
-  - Monorepo built & verified (`build`, `typecheck`, 11/11 Vitest tests, official `zcli apps:validate` 0 errors, `zcli apps:create` installed on `luflow.zendesk.com` as `app_id: 1320392`)
-  - Live Zendesk E2E on Ticket #2: real PNG Visa screenshot scanned via `gemini-decision-1` in 274–526ms (`p=0.973–0.985`), native tags (`rc_pii_exposed`, `rc_qa_review`) + internal warning note written, 1-click permanent redaction (`PUT /api/v2/comment_redactions`) scrubbed attachment to `Attachment redacted` + `rc_pii_redacted`
-  - Live Paddle Sandbox E2E: signed `subscription.activated` webhook upgraded `luflow` to `growth` (5,000/mo, 163ms); unrelated Framer template webhook returned silent `200 OK` (`ignored: true`, 145ms); live Sandbox Checkout Overlay verified without touching Default Payment Link
-  - Cloud Run backend live (`rubriccheck-qa-00005-j96`) & GitHub Pages site live (5/5 HTTP 200); Chrome visual QA passed across 375px–1440px (0 console errors)
-- **In Progress:**
-  - Phase 4 Production Launch Gate (awaiting explicit user approval)
-- **Blockers / Waiting on User:** Explicit Hebrew approval for: (1) creating isolated Paddle Live entities (3 products, 6 USD prices, 1 client token, 1 webhook), (2) choosing persistent prod DB (`Firestore rc_*` / named DB / Postgres), and (3) Zendesk Global OAuth & Marketplace submission
+  - Dedicated Firestore Named DB `projects/sheetproof-prod-2611/databases/rubriccheck-prod` provisioned & `FirestoreRepository` implemented with atomic `runTransaction` quota + AES-256-GCM OAuth/webhook encryption
+  - Multi-Brand & Group Rubric Routing (`brandIds`, `groupIds`, `excludeTags`) implemented & gated strictly to `Scale` plan
+  - Exact SHA-256 content-fingerprint cache (`lastCommentId + sortedAttachmentIds + rubricUpdatedAt`) + smart webhook triggers (instant PII on attachment, QA on `solved/closed`, skip plain replies & excluded tags)
+  - Emergency fallback guard (`MAX_DAILY_FALLBACK_CALLS=200`, 1h throttled alert to `support@luflow.dev`, 35k-char text cap) + dual IP/tenant Rate Limiting (`429`) + Data Minimization (`assigneeId`, `attachmentId`+`commentId` only) + `Lu Flow` / `support@luflow.dev` manifests
+  - Verified: 17/17 Vitest tests (`build`, `typecheck`, local ZAF validation), Cloud Run `rubriccheck-qa-00007-hvv` live (`dbDriver: firestore`, `devMode: false`, `/api/session/dev` returns `403`, Firestore persistence proven across rev 6->7 restart via Paddle Sandbox replay `duplicate: true`)
+- **In Progress:** Stopped at Stage 1 Gate (awaiting approval to begin Stage 2: UI & `luflow.dev/rubriccheck/` docs on Cloudflare)
+- **Blockers / Waiting on User:** Optional: sign into `luflow.zendesk.com` (gated by Cloudflare Turnstile) and click `/oauth/zendesk/start?subdomain=luflow` to store OAuth token into the new `rubriccheck-prod` DB (~9 days left in 14-day Trial)
 - **Live Links & Artifacts:**
-  - Cloud Run: `https://rubriccheck-qa-118913222926.us-central1.run.app`
-  - GitHub Pages: `https://benlulu1324im.github.io/zendesk-rubriccheck/`
-  - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck`
-  - Zendesk Sandbox: `https://luflow.zendesk.com` (`app_id: 1320392`) | Paddle Sandbox Webhook: `ntfset_01m88102fgk6yfe4ygjxmrawm8`
-  - ZAF Package: `zaf-app/tmp/rubriccheck-qa-1.0.0.zip`
-- **Next Step:** Upon approval, provision isolated Paddle Live entities, wire production persistence + `ZENDESK_DEV_MODE=false` + `signedUrls: true`, and submit Global OAuth (`zdg-rubriccheck-qa`) & Zendesk Marketplace listing.
+  - Cloud Run: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00007-hvv`, Firestore `rubriccheck-prod`)
+  - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck` (`main`)
+  - Zendesk Sandbox: `https://luflow.zendesk.com` (`app_id: 1320392`, ~9 days left in Trial) | Paddle Sandbox ONLY (`ntfset_01m88102fgk6yfe4ygjxmrawm8`)
+- **Next Step:** Await user go-ahead for Stage 2 (UI polish & isolated Cloudflare Pages + Worker docs under `https://luflow.dev/rubriccheck/`).
