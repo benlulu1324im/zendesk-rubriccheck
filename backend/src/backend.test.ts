@@ -115,6 +115,8 @@ function createInMemoryFirestore(): {
     ...makeQuery(prefix),
   });
 
+  let txChain = Promise.resolve();
+
   const firestore = {
     collection: (name: string) => makeColRef(name),
     batch: () => {
@@ -132,19 +134,31 @@ function createInMemoryFirestore(): {
       };
     },
     runTransaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
-      const txOps: Array<() => Promise<void>> = [];
-      const tx = {
-        get: (ref: ReturnType<typeof makeDocRef>) => ref.get(),
-        set: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>, opts?: { merge?: boolean }) => {
-          txOps.push(() => ref.set(data, opts));
-        },
-        update: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) => {
-          txOps.push(() => ref.update(data));
-        },
+      const execute = async () => {
+        const txOps: Array<() => Promise<void>> = [];
+        const tx = {
+          get: (ref: ReturnType<typeof makeDocRef>) => ref.get(),
+          set: (
+            ref: ReturnType<typeof makeDocRef>,
+            data: Record<string, unknown>,
+            opts?: { merge?: boolean },
+          ) => {
+            txOps.push(() => ref.set(data, opts));
+          },
+          update: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) => {
+            txOps.push(() => ref.update(data));
+          },
+        };
+        const result = await fn(tx);
+        for (const op of txOps) await op();
+        return result;
       };
-      const result = await fn(tx);
-      for (const op of txOps) await op();
-      return result;
+      const next = txChain.then(execute, execute);
+      txChain = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
     },
     terminate: async () => {},
   } as unknown as Firestore;
@@ -320,6 +334,127 @@ describe('FirestoreRepository — Persistence, Atomic Quota & Zero Ticket Conten
     // Billing idempotency via doc.create ALREADY_EXISTS
     expect(await repoAfterRestart.recordBillingEventIfNew('evt_001', 'subscription.activated')).toBe(true);
     expect(await repoAfterRestart.recordBillingEventIfNew('evt_001', 'subscription.activated')).toBe(false);
+  });
+
+  it('deduplicates concurrent 30-min OAuth token refresh rotations atomically across multiple Cloud Run instances and retries 401', async () => {
+    const { firestore } = createInMemoryFirestore();
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      ZENDESK_OAUTH_CLIENT_ID: 'zdg-rubriccheck-qa',
+      ZENDESK_OAUTH_CLIENT_SECRET: 'test-oauth-secret',
+    });
+
+    // Two separate repository + ZendeskClient pairs simulating 2 concurrent Cloud Run containers
+    const repoA = new FirestoreRepository({ databaseId: 'rubriccheck-prod', firestore });
+    const repoB = new FirestoreRepository({ databaseId: 'rubriccheck-prod', firestore });
+
+    const tenant = await repoA.getOrCreateTenant('d3v-luflow');
+    // Seed an expired 30-minute access token + active rotating refresh token R1
+    await repoA.updateTenantOAuth(tenant.id, {
+      accessTokenEnc: encryptSecret('access_expired_1', config.encryptionKey),
+      refreshTokenEnc: encryptSecret('refresh_rotating_1', config.encryptionKey),
+      expiresAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+
+    const staleTenantForA = (await repoA.getTenantById(tenant.id))!;
+    const staleTenantForB = (await repoB.getTenantById(tenant.id))!;
+
+    let refreshCallCount = 0;
+    let ticketApiCalls = 0;
+
+    const mockFetch: typeof fetch = async (url, init) => {
+      const urlStr = String(url);
+      if (urlStr.endsWith('/oauth/tokens')) {
+        refreshCallCount += 1;
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          grant_type: string;
+          refresh_token: string;
+        };
+        expect(body.grant_type).toBe('refresh_token');
+        // Simulate network latency so Instance B definitely contends on the Firestore lock
+        await new Promise((r) => setTimeout(r, 80));
+
+        if (body.refresh_token === 'refresh_rotating_1') {
+          return new Response(
+            JSON.stringify({
+              access_token: 'access_fresh_2',
+              refresh_token: 'refresh_rotating_2',
+              expires_in: 1800,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (body.refresh_token === 'refresh_rotating_2') {
+          return new Response(
+            JSON.stringify({
+              access_token: 'access_fresh_3',
+              refresh_token: 'refresh_rotating_3',
+              expires_in: 1800,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('invalid_grant', { status: 400 });
+      }
+
+      if (urlStr.includes('/api/v2/tickets/42/comments.json')) {
+        ticketApiCalls += 1;
+        const auth = (init?.headers as Record<string, string>)?.Authorization ?? '';
+        // Reject access_fresh_2 once with 401 to verify automatic force-refresh & retry
+        if (auth === 'Bearer access_fresh_2') {
+          return new Response('Token expired', { status: 401 });
+        }
+        expect(auth).toBe('Bearer access_fresh_3');
+        return new Response(
+          JSON.stringify({
+            comments: [
+              {
+                id: 99,
+                attachments: [{ id: 501, content_url: 'https://d3v-luflow.zendesk.com/att/501.png' }],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      return new Response('Not Found', { status: 404 });
+    };
+
+    const clientA = new ZendeskClient(config, repoA, mockFetch);
+    const clientB = new ZendeskClient(config, repoB, mockFetch);
+
+    // 1. Concurrent token requests from 2 independent Cloud Run instances -> strictly ONE refresh call!
+    const [tokA, tokB] = await Promise.all([
+      clientA.getValidAccessToken(staleTenantForA),
+      clientB.getValidAccessToken(staleTenantForB),
+    ]);
+    expect(tokA).toBe('access_fresh_2');
+    expect(tokB).toBe('access_fresh_2');
+    expect(refreshCallCount).toBe(1);
+
+    const persistedAfter1 = (await repoA.getTenantById(tenant.id))!;
+    expect(decryptSecret(persistedAfter1.oauthAccessTokenEnc!, config.encryptionKey)).toBe(
+      'access_fresh_2',
+    );
+    expect(decryptSecret(persistedAfter1.oauthRefreshTokenEnc!, config.encryptionKey)).toBe(
+      'refresh_rotating_2',
+    );
+
+    // 2. HTTP 401 on Zendesk API call triggers atomic refresh rotation (R2 -> R3) + seamless retry!
+    const resolvedUrl = await clientA.resolveAttachmentUrl(persistedAfter1, '42', '99', '501');
+    expect(resolvedUrl).toBe('https://d3v-luflow.zendesk.com/att/501.png');
+    expect(ticketApiCalls).toBe(2);
+    expect(refreshCallCount).toBe(2);
+
+    const persistedAfter2 = (await repoB.getTenantById(tenant.id))!;
+    expect(decryptSecret(persistedAfter2.oauthAccessTokenEnc!, config.encryptionKey)).toBe(
+      'access_fresh_3',
+    );
+    expect(decryptSecret(persistedAfter2.oauthRefreshTokenEnc!, config.encryptionKey)).toBe(
+      'refresh_rotating_3',
+    );
   });
 });
 

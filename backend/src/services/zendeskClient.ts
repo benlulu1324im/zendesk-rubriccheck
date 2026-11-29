@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { AppConfig } from '../config.js';
 import type { Repository, TenantRecord } from '../db/repository.js';
 import { decryptSecret, encryptSecret } from '../utils/crypto.js';
@@ -29,6 +30,10 @@ const MAX_ATTACHMENTS_PER_TICKET = 6;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const MAX_PDF_BYTES = 25 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+const ACCESS_TOKEN_REFRESH_BUFFER_MS = 120_000;
+const DISTRIBUTED_LOCK_TTL_MS = 20_000;
+const DISTRIBUTED_LOCK_MAX_WAIT_ATTEMPTS = 25;
+const DISTRIBUTED_LOCK_POLL_MS = 100;
 
 export class ZendeskClient {
   private readonly refreshLocks = new Map<string, Promise<string>>();
@@ -89,15 +94,19 @@ export class ZendeskClient {
     };
   }
 
-  async getValidAccessToken(tenant: TenantRecord): Promise<string> {
+  async getValidAccessToken(
+    tenant: TenantRecord,
+    opts?: { forceRefresh?: boolean; staleExpiresAtIso?: string | null },
+  ): Promise<string> {
     if (!tenant.oauthAccessTokenEnc) {
       throw new Error(`Zendesk OAuth is not connected for ${tenant.zendeskSubdomain}`);
     }
 
+    const forceRefresh = Boolean(opts?.forceRefresh);
     const expiresAtMs = tenant.oauthExpiresAt ? Date.parse(tenant.oauthExpiresAt) : 0;
-    const isNearExpiry = expiresAtMs > 0 && Date.now() >= expiresAtMs - 120_000;
+    const isNearExpiry = expiresAtMs > 0 && Date.now() >= expiresAtMs - ACCESS_TOKEN_REFRESH_BUFFER_MS;
 
-    if (!isNearExpiry) {
+    if (!forceRefresh && !isNearExpiry) {
       return decryptSecret(tenant.oauthAccessTokenEnc, this.config.encryptionKey);
     }
 
@@ -105,77 +114,157 @@ export class ZendeskClient {
       return decryptSecret(tenant.oauthAccessTokenEnc, this.config.encryptionKey);
     }
 
-    // Deduplicate concurrent refresh rotations per tenant
+    // Deduplicate concurrent refresh rotations within the same process,
+    // while Firestore transaction locking deduplicates across Cloud Run instances.
     const existingLock = this.refreshLocks.get(tenant.id);
     if (existingLock) return existingLock;
 
-    const refreshPromise = this.performTokenRefresh(tenant).finally(() => {
+    const refreshPromise = this.performDistributedTokenRefresh(
+      tenant,
+      forceRefresh ? (opts?.staleExpiresAtIso ?? tenant.oauthExpiresAt) : undefined,
+    ).finally(() => {
       this.refreshLocks.delete(tenant.id);
     });
     this.refreshLocks.set(tenant.id, refreshPromise);
     return refreshPromise;
   }
 
-  private async performTokenRefresh(tenant: TenantRecord): Promise<string> {
-    const refreshToken = decryptSecret(tenant.oauthRefreshTokenEnc!, this.config.encryptionKey);
-    const res = await this.fetchImpl(
-      `https://${tenant.zendeskSubdomain}.zendesk.com/oauth/tokens`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          grant_type: 'refresh_token',
-          refresh_token: refreshToken,
-          client_id: this.config.zendeskOAuthClientId,
-          client_secret: this.config.zendeskOAuthClientSecret,
-          scope: this.config.zendeskOAuthScopes,
-        }),
-        signal: AbortSignal.timeout(15_000),
-      },
-    );
+  private syncTenantOAuthInPlace(target: TenantRecord, source: TenantRecord): void {
+    target.oauthAccessTokenEnc = source.oauthAccessTokenEnc;
+    target.oauthRefreshTokenEnc = source.oauthRefreshTokenEnc;
+    target.oauthExpiresAt = source.oauthExpiresAt;
+    target.oauthConnected = source.oauthConnected;
+  }
 
-    if (!res.ok) {
-      const txt = await res.text().catch(() => '');
-      throw new Error(`Zendesk OAuth refresh failed (${res.status}): ${txt.slice(0, 300)}`);
+  private async performDistributedTokenRefresh(
+    tenant: TenantRecord,
+    forceIfExpiresAt?: string | null,
+  ): Promise<string> {
+    const lockOwnerId = `lock_${crypto.randomUUID()}`;
+
+    for (let attempt = 0; attempt < DISTRIBUTED_LOCK_MAX_WAIT_ATTEMPTS; attempt++) {
+      const minValidExpiresAtIso = new Date(
+        Date.now() + (forceIfExpiresAt !== undefined ? 30_000 : ACCESS_TOKEN_REFRESH_BUFFER_MS),
+      ).toISOString();
+
+      const lockRes = await this.repo.acquireOAuthRefreshLock(tenant.id, lockOwnerId, {
+        minValidExpiresAtIso,
+        forceIfExpiresAt,
+        lockTtlMs: DISTRIBUTED_LOCK_TTL_MS,
+      });
+
+      if (lockRes.status === 'fresh') {
+        this.syncTenantOAuthInPlace(tenant, lockRes.tenant);
+        return decryptSecret(lockRes.tenant.oauthAccessTokenEnc!, this.config.encryptionKey);
+      }
+
+      if (lockRes.status === 'locked') {
+        await new Promise((resolve) => setTimeout(resolve, DISTRIBUTED_LOCK_POLL_MS));
+        continue;
+      }
+
+      // Lock acquired atomically in Firestore — execute single refresh rotation
+      const latestTenant = lockRes.tenant;
+      if (!latestTenant.oauthRefreshTokenEnc) {
+        await this.repo.releaseOAuthRefreshLock(tenant.id, lockOwnerId);
+        this.syncTenantOAuthInPlace(tenant, latestTenant);
+        return decryptSecret(latestTenant.oauthAccessTokenEnc!, this.config.encryptionKey);
+      }
+
+      try {
+        const refreshToken = decryptSecret(
+          latestTenant.oauthRefreshTokenEnc,
+          this.config.encryptionKey,
+        );
+        const res = await this.fetchImpl(
+          `https://${latestTenant.zendeskSubdomain}.zendesk.com/oauth/tokens`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              grant_type: 'refresh_token',
+              refresh_token: refreshToken,
+              client_id: this.config.zendeskOAuthClientId,
+              client_secret: this.config.zendeskOAuthClientSecret,
+              scope: this.config.zendeskOAuthScopes,
+            }),
+            signal: AbortSignal.timeout(15_000),
+          },
+        );
+
+        if (!res.ok) {
+          const txt = await res.text().catch(() => '');
+          throw new Error(`Zendesk OAuth refresh failed (${res.status}): ${txt.slice(0, 300)}`);
+        }
+
+        const data = (await res.json()) as {
+          access_token: string;
+          refresh_token?: string;
+          expires_in?: number;
+        };
+
+        const expiresAt = new Date(Date.now() + (data.expires_in ?? 1800) * 1000).toISOString();
+        const committed = await this.repo.commitOAuthRefresh(tenant.id, lockOwnerId, {
+          accessTokenEnc: encryptSecret(data.access_token, this.config.encryptionKey),
+          refreshTokenEnc: data.refresh_token
+            ? encryptSecret(data.refresh_token, this.config.encryptionKey)
+            : null,
+          expiresAt,
+        });
+        this.syncTenantOAuthInPlace(tenant, committed);
+        return decryptSecret(committed.oauthAccessTokenEnc!, this.config.encryptionKey);
+      } catch (err) {
+        await this.repo.releaseOAuthRefreshLock(tenant.id, lockOwnerId).catch(() => {});
+        throw err;
+      }
     }
 
-    const data = (await res.json()) as {
-      access_token: string;
-      refresh_token?: string;
-      expires_in?: number;
-    };
-
-    const expiresAt = new Date(Date.now() + (data.expires_in ?? 1800) * 1000).toISOString();
-    await this.repo.updateTenantOAuth(tenant.id, {
-      accessTokenEnc: encryptSecret(data.access_token, this.config.encryptionKey),
-      refreshTokenEnc: data.refresh_token
-        ? encryptSecret(data.refresh_token, this.config.encryptionKey)
-        : null,
-      expiresAt,
-    });
-
-    return data.access_token;
+    // Fallback after waiting on an unusually slow peer refresh: read latest stored token
+    const finalTenant = await this.repo.getTenantById(tenant.id);
+    if (finalTenant?.oauthAccessTokenEnc) {
+      this.syncTenantOAuthInPlace(tenant, finalTenant);
+      return decryptSecret(finalTenant.oauthAccessTokenEnc, this.config.encryptionKey);
+    }
+    throw new Error(`Timed out waiting for Zendesk OAuth refresh lock on ${tenant.zendeskSubdomain}`);
   }
 
   private async zdFetch(tenant: TenantRecord, path: string, init: RequestInit = {}): Promise<Response> {
-    const token = await this.getValidAccessToken(tenant);
     const url = path.startsWith('http')
       ? path
       : `https://${tenant.zendeskSubdomain}.zendesk.com${path}`;
-    const baseHeaders: Record<string, string> = {
-      Authorization: `Bearer ${token}`,
+
+    const executeRequest = (token: string) => {
+      const baseHeaders: Record<string, string> = {
+        Authorization: `Bearer ${token}`,
+      };
+      if (init.body !== undefined) {
+        baseHeaders['Content-Type'] = 'application/json';
+      }
+      return this.fetchImpl(url, {
+        ...init,
+        headers: {
+          ...baseHeaders,
+          ...(init.headers ?? {}),
+        },
+        signal: AbortSignal.timeout(20_000),
+      });
     };
-    if (init.body !== undefined) {
-      baseHeaders['Content-Type'] = 'application/json';
+
+    const token = await this.getValidAccessToken(tenant);
+    const expiresBeforeCall = tenant.oauthExpiresAt;
+    const res = await executeRequest(token);
+
+    // Zendesk 2026 compliance: if an access token was invalidated/expired early (401),
+    // atomically rotate via refresh_token once and retry transparently.
+    if (res.status === 401 && tenant.oauthRefreshTokenEnc) {
+      const refreshedToken = await this.getValidAccessToken(tenant, {
+        forceRefresh: true,
+        staleExpiresAtIso: expiresBeforeCall,
+      });
+      return executeRequest(refreshedToken);
     }
-    return this.fetchImpl(url, {
-      ...init,
-      headers: {
-        ...baseHeaders,
-        ...(init.headers ?? {}),
-      },
-      signal: AbortSignal.timeout(20_000),
-    });
+
+    return res;
   }
 
   async provisionEventWebhook(

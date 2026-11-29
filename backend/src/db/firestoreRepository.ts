@@ -10,6 +10,7 @@ import {
 import type {
   DashboardOverview,
   EvaluationRecord,
+  OAuthRefreshLockResult,
   PiiFindingRecord,
   Repository,
   TenantRecord,
@@ -246,6 +247,8 @@ export class FirestoreRepository implements Repository {
     const update: Record<string, unknown> = {
       oauthAccessTokenEnc: patch.accessTokenEnc,
       oauthExpiresAt: patch.expiresAt,
+      oauthRefreshLockOwner: null,
+      oauthRefreshLockUntil: 0,
       updatedAt: new Date().toISOString(),
     };
     if (patch.refreshTokenEnc !== null) {
@@ -255,6 +258,116 @@ export class FirestoreRepository implements Repository {
       update.zendeskAccountId = patch.zendeskAccountId;
     }
     await this.tenantsCol().doc(tenantId).set(update, { merge: true });
+  }
+
+  /**
+   * Distributed atomic Firestore transaction lock for Zendesk 2026 short-lived
+   * 30-minute access tokens & rotating 30-day refresh tokens across Cloud Run instances.
+   */
+  async acquireOAuthRefreshLock(
+    tenantId: string,
+    lockOwnerId: string,
+    opts: {
+      minValidExpiresAtIso: string;
+      forceIfExpiresAt?: string | null;
+      lockTtlMs?: number;
+    },
+  ): Promise<OAuthRefreshLockResult> {
+    const tenantRef = this.tenantsCol().doc(tenantId);
+    const lockTtlMs = opts.lockTtlMs ?? 20_000;
+
+    return this.db.runTransaction(async (tx: Transaction) => {
+      const snap = await tx.get(tenantRef);
+      if (!snap.exists) {
+        throw new Error('Tenant not found');
+      }
+      const data = snap.data()!;
+      const tenant = this.mapTenant(snap.id, data);
+
+      const expiresAtMs = tenant.oauthExpiresAt ? Date.parse(tenant.oauthExpiresAt) : 0;
+      const minValidMs = Date.parse(opts.minValidExpiresAtIso);
+      const alreadyRotated =
+        opts.forceIfExpiresAt === undefined || tenant.oauthExpiresAt !== opts.forceIfExpiresAt;
+      if (tenant.oauthAccessTokenEnc && alreadyRotated && expiresAtMs > minValidMs) {
+        return { status: 'fresh' as const, tenant };
+      }
+
+      const nowMs = Date.now();
+      const existingOwner = data.oauthRefreshLockOwner ? String(data.oauthRefreshLockOwner) : null;
+      const existingUntil = Number(data.oauthRefreshLockUntil ?? 0);
+      if (existingOwner && existingOwner !== lockOwnerId && existingUntil > nowMs) {
+        return { status: 'locked' as const, tenant };
+      }
+
+      tx.update(tenantRef, {
+        oauthRefreshLockOwner: lockOwnerId,
+        oauthRefreshLockUntil: nowMs + lockTtlMs,
+        updatedAt: new Date(nowMs).toISOString(),
+      });
+      return { status: 'acquired' as const, tenant };
+    });
+  }
+
+  async commitOAuthRefresh(
+    tenantId: string,
+    lockOwnerId: string,
+    patch: {
+      accessTokenEnc: string;
+      refreshTokenEnc: string | null;
+      expiresAt: string;
+    },
+  ): Promise<TenantRecord> {
+    const tenantRef = this.tenantsCol().doc(tenantId);
+
+    return this.db.runTransaction(async (tx: Transaction) => {
+      const snap = await tx.get(tenantRef);
+      if (!snap.exists) {
+        throw new Error('Tenant not found');
+      }
+      const data = snap.data()!;
+      const existingOwner = data.oauthRefreshLockOwner ? String(data.oauthRefreshLockOwner) : null;
+      if (existingOwner && existingOwner !== lockOwnerId) {
+        // Another instance superseded the lock; do not overwrite its newer rotated refresh token
+        return this.mapTenant(snap.id, data);
+      }
+
+      const prevExpires = data.oauthExpiresAt ? String(data.oauthExpiresAt) : null;
+      const finalExpiresAt =
+        prevExpires && patch.expiresAt === prevExpires
+          ? new Date(Date.parse(patch.expiresAt) + 1).toISOString()
+          : patch.expiresAt;
+
+      const nowIso = new Date().toISOString();
+      const update: Record<string, unknown> = {
+        oauthAccessTokenEnc: patch.accessTokenEnc,
+        oauthExpiresAt: finalExpiresAt,
+        oauthRefreshLockOwner: null,
+        oauthRefreshLockUntil: 0,
+        updatedAt: nowIso,
+      };
+      if (patch.refreshTokenEnc !== null) {
+        update.oauthRefreshTokenEnc = patch.refreshTokenEnc;
+      }
+
+      tx.update(tenantRef, update);
+      return this.mapTenant(snap.id, { ...data, ...update });
+    });
+  }
+
+  async releaseOAuthRefreshLock(tenantId: string, lockOwnerId: string): Promise<void> {
+    const tenantRef = this.tenantsCol().doc(tenantId);
+    await this.db.runTransaction(async (tx: Transaction) => {
+      const snap = await tx.get(tenantRef);
+      if (!snap.exists) return;
+      const data = snap.data()!;
+      if (data.oauthRefreshLockOwner === lockOwnerId) {
+        tx.update(tenantRef, {
+          oauthRefreshLockOwner: null,
+          oauthRefreshLockUntil: 0,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    });
   }
 
   async updateTenantWebhook(

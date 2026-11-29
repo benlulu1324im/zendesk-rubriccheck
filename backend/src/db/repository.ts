@@ -95,6 +95,11 @@ export interface DashboardOverview {
   openPiiFindings: PiiFindingRecord[];
 }
 
+export interface OAuthRefreshLockResult {
+  status: 'fresh' | 'acquired' | 'locked';
+  tenant: TenantRecord;
+}
+
 export interface Repository {
   getOrCreateTenant(subdomain: string): Promise<TenantRecord>;
   getTenantBySubdomain(subdomain: string): Promise<TenantRecord | null>;
@@ -108,6 +113,25 @@ export interface Repository {
       zendeskAccountId?: string | null;
     },
   ): Promise<void>;
+  acquireOAuthRefreshLock(
+    tenantId: string,
+    lockOwnerId: string,
+    opts: {
+      minValidExpiresAtIso: string;
+      forceIfExpiresAt?: string | null;
+      lockTtlMs?: number;
+    },
+  ): Promise<OAuthRefreshLockResult>;
+  commitOAuthRefresh(
+    tenantId: string,
+    lockOwnerId: string,
+    patch: {
+      accessTokenEnc: string;
+      refreshTokenEnc: string | null;
+      expiresAt: string;
+    },
+  ): Promise<TenantRecord>;
+  releaseOAuthRefreshLock(tenantId: string, lockOwnerId: string): Promise<void>;
   updateTenantWebhook(
     tenantId: string,
     webhookId: string,
@@ -193,6 +217,8 @@ export class SqliteRepository implements Repository {
         oauth_access_token_enc TEXT,
         oauth_refresh_token_enc TEXT,
         oauth_expires_at TEXT,
+        oauth_refresh_lock_owner TEXT,
+        oauth_refresh_lock_until INTEGER NOT NULL DEFAULT 0,
         webhook_id TEXT,
         webhook_secret_enc TEXT,
         plan_tier TEXT NOT NULL DEFAULT 'free',
@@ -284,6 +310,20 @@ export class SqliteRepository implements Repository {
         updated_at TEXT NOT NULL
       );
     `);
+
+    // Additive migration for existing local SQLite databases
+    const tenantCols = this.db.prepare(`PRAGMA table_info(tenants)`).all() as Array<{
+      name?: string;
+    }>;
+    const colNames = new Set(tenantCols.map((c) => String(c.name ?? '')));
+    if (!colNames.has('oauth_refresh_lock_owner')) {
+      this.db.exec(`ALTER TABLE tenants ADD COLUMN oauth_refresh_lock_owner TEXT;`);
+    }
+    if (!colNames.has('oauth_refresh_lock_until')) {
+      this.db.exec(
+        `ALTER TABLE tenants ADD COLUMN oauth_refresh_lock_until INTEGER NOT NULL DEFAULT 0;`,
+      );
+    }
   }
 
   private mapTenant(row: Record<string, unknown>): TenantRecord {
@@ -427,6 +467,8 @@ export class SqliteRepository implements Repository {
          SET oauth_access_token_enc = ?,
              oauth_refresh_token_enc = COALESCE(?, oauth_refresh_token_enc),
              oauth_expires_at = ?,
+             oauth_refresh_lock_owner = NULL,
+             oauth_refresh_lock_until = 0,
              zendesk_account_id = COALESCE(?, zendesk_account_id),
              updated_at = ?
          WHERE id = ?`,
@@ -439,6 +481,102 @@ export class SqliteRepository implements Repository {
         now,
         tenantId,
       );
+  }
+
+  async acquireOAuthRefreshLock(
+    tenantId: string,
+    lockOwnerId: string,
+    opts: {
+      minValidExpiresAtIso: string;
+      forceIfExpiresAt?: string | null;
+      lockTtlMs?: number;
+    },
+  ): Promise<OAuthRefreshLockResult> {
+    const row = this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) throw new Error('Tenant not found');
+    const tenant = this.mapTenant(row);
+
+    const expiresAtMs = tenant.oauthExpiresAt ? Date.parse(tenant.oauthExpiresAt) : 0;
+    const minValidMs = Date.parse(opts.minValidExpiresAtIso);
+    const alreadyRotated =
+      opts.forceIfExpiresAt === undefined || tenant.oauthExpiresAt !== opts.forceIfExpiresAt;
+    if (tenant.oauthAccessTokenEnc && alreadyRotated && expiresAtMs > minValidMs) {
+      return { status: 'fresh', tenant };
+    }
+
+    const nowMs = Date.now();
+    const existingOwner = row.oauth_refresh_lock_owner
+      ? String(row.oauth_refresh_lock_owner)
+      : null;
+    const existingUntil = Number(row.oauth_refresh_lock_until ?? 0);
+    if (existingOwner && existingOwner !== lockOwnerId && existingUntil > nowMs) {
+      return { status: 'locked', tenant };
+    }
+
+    const lockTtlMs = opts.lockTtlMs ?? 20_000;
+    this.db
+      .prepare(
+        `UPDATE tenants
+         SET oauth_refresh_lock_owner = ?, oauth_refresh_lock_until = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(lockOwnerId, nowMs + lockTtlMs, new Date(nowMs).toISOString(), tenantId);
+
+    return { status: 'acquired', tenant };
+  }
+
+  async commitOAuthRefresh(
+    tenantId: string,
+    lockOwnerId: string,
+    patch: {
+      accessTokenEnc: string;
+      refreshTokenEnc: string | null;
+      expiresAt: string;
+    },
+  ): Promise<TenantRecord> {
+    const row = this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) throw new Error('Tenant not found');
+    const existingOwner = row.oauth_refresh_lock_owner
+      ? String(row.oauth_refresh_lock_owner)
+      : null;
+    if (existingOwner && existingOwner !== lockOwnerId) {
+      return this.mapTenant(row);
+    }
+
+    const prevExpires = row.oauth_expires_at ? String(row.oauth_expires_at) : null;
+    const finalExpiresAt =
+      prevExpires && patch.expiresAt === prevExpires
+        ? new Date(Date.parse(patch.expiresAt) + 1).toISOString()
+        : patch.expiresAt;
+
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE tenants
+         SET oauth_access_token_enc = ?,
+             oauth_refresh_token_enc = COALESCE(?, oauth_refresh_token_enc),
+             oauth_expires_at = ?,
+             oauth_refresh_lock_owner = NULL,
+             oauth_refresh_lock_until = 0,
+             updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(patch.accessTokenEnc, patch.refreshTokenEnc, finalExpiresAt, now, tenantId);
+    return (await this.getTenantById(tenantId))!;
+  }
+
+  async releaseOAuthRefreshLock(tenantId: string, lockOwnerId: string): Promise<void> {
+    this.db
+      .prepare(
+        `UPDATE tenants
+         SET oauth_refresh_lock_owner = NULL, oauth_refresh_lock_until = 0, updated_at = ?
+         WHERE id = ? AND oauth_refresh_lock_owner = ?`,
+      )
+      .run(new Date().toISOString(), tenantId, lockOwnerId);
   }
 
   async updateTenantWebhook(
