@@ -81,11 +81,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     }
   }
 
+  const appBaseUrl = (env.APP_BASE_URL ?? 'http://localhost:8787').replace(/\/$/, '');
+  const frontendUrl = (
+    env.FRONTEND_URL ?? (nodeEnv === 'production' ? appBaseUrl : 'http://localhost:5173')
+  ).replace(/\/$/, '');
+
   return {
     port: Number(env.PORT ?? 8787),
     nodeEnv,
-    appBaseUrl: (env.APP_BASE_URL ?? 'http://localhost:8787').replace(/\/$/, ''),
-    frontendUrl: (env.FRONTEND_URL ?? 'http://localhost:5173').replace(/\/$/, ''),
+    appBaseUrl,
+    frontendUrl,
     encryptionKey,
     sessionSecret,
     dbDriver:

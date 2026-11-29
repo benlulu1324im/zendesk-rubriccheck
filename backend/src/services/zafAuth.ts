@@ -24,9 +24,9 @@ export class ZafAuthService {
   ) {}
 
   private extractSubdomainFromClaims(claims: Record<string, unknown>): string {
-    const iss = String(claims.iss ?? '');
-    // Zendesk ZAF signedUrls JWT iss is typically "https://{subdomain}.zendesk.com" or "{subdomain}"
-    const match = iss.match(/^https?:\/\/([a-z0-9-]+)\.zendesk\.com/i);
+    const iss = String(claims.iss ?? '').trim();
+    // Zendesk ZAF signedUrls JWT iss is either "{subdomain}.zendesk.com" or "https://{subdomain}.zendesk.com"
+    const match = iss.match(/^(?:https?:\/\/)?([a-z0-9-]+)\.zendesk\.com(?:\/|$)/i);
     if (match) return match[1].toLowerCase();
     if (typeof claims.subdomain === 'string' && /^[a-z0-9-]+$/i.test(claims.subdomain)) {
       return claims.subdomain.toLowerCase();

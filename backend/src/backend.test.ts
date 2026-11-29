@@ -845,7 +845,7 @@ describe('RubricCheck Backend End-to-End Flows', () => {
     const hdr = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
     const pay = Buffer.from(
       JSON.stringify({
-        iss: 'https://luflow.zendesk.com',
+        iss: 'd3v-luflow.zendesk.com',
         sub: '41094045783954',
         name: 'Lu Flow Admin',
         email: 'support@luflow.dev',
@@ -858,7 +858,7 @@ describe('RubricCheck Backend End-to-End Flows', () => {
 
     const form = new URLSearchParams({ token: jwt });
     const zafRes = await prodApp.request(
-      '/zaf/sidebar?origin=https%3A%2F%2Fluflow.zendesk.com&app_guid=guid-123',
+      '/zaf/sidebar?origin=https%3A%2F%2Fd3v-luflow.zendesk.com&app_guid=guid-123',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -869,7 +869,7 @@ describe('RubricCheck Backend End-to-End Flows', () => {
     const loc = zafRes.headers.get('location') ?? '';
     expect(loc).toContain('view=sidebar');
     expect(loc).toContain('embed=1');
-    expect(loc).toContain('subdomain=luflow');
+    expect(loc).toContain('subdomain=d3v-luflow');
     expect(loc).toContain('app_guid=guid-123');
     expect(loc).toContain('#session=');
   });
