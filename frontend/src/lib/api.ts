@@ -10,10 +10,10 @@ import type {
 export interface EvaluationDTO {
   id: string;
   ticketId: string;
-  ticketSubject: string;
-  assigneeName: string;
+  assigneeId: string;
   rubricId: string;
   rubricName: string;
+  contentFingerprint: string;
   overallScore: number;
   passed: boolean;
   hasCriticalFail: boolean;
@@ -34,8 +34,6 @@ export interface PiiFindingDTO {
   ticketId: string;
   commentId: string;
   attachmentId: string;
-  attachmentFilename: string;
-  attachmentUrl: string;
   piiCategories: PiiCategory[];
   maxProbability: number;
   confidence: number;
@@ -137,8 +135,9 @@ export class ApiClient {
 
   evaluateTicket(ticketId: string, rubricId?: string) {
     return this.request<{
-      evaluation: EvaluationDTO;
+      evaluation: EvaluationDTO | null;
       piiFindings: PiiFindingDTO[];
+      cached?: boolean;
       quota: { used: number; limit: number };
     }>(`/api/tickets/${encodeURIComponent(ticketId)}/evaluate`, {
       method: 'POST',
@@ -148,8 +147,11 @@ export class ApiClient {
 
   simulateTicket(payload: {
     ticketId: string;
-    subject: string;
-    assigneeName: string;
+    assigneeId: string;
+    lastCommentId?: string;
+    brandId?: string;
+    groupId?: string;
+    tags?: string[];
     transcriptText: string;
     rubricId?: string;
     attachments: Array<{
@@ -161,8 +163,9 @@ export class ApiClient {
     }>;
   }) {
     return this.request<{
-      evaluation: EvaluationDTO;
+      evaluation: EvaluationDTO | null;
       piiFindings: PiiFindingDTO[];
+      cached?: boolean;
       quota: { used: number; limit: number };
     }>('/api/tickets/simulate', {
       method: 'POST',

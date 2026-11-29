@@ -86,6 +86,9 @@ export function Dashboard({ api, onInspectTicket, onNotify }: Props) {
           name: active.name,
           description: active.description,
           isDefault: active.isDefault,
+          brandIds: active.brandIds ?? [],
+          groupIds: active.groupIds ?? [],
+          excludeTags: active.excludeTags ?? [],
           passScoreThreshold: active.passScoreThreshold,
           criteria: active.criteria,
           piiConfig: active.piiConfig,
@@ -106,7 +109,7 @@ export function Dashboard({ api, onInspectTicket, onNotify }: Props) {
   async function handleRedactFromQueue(findingId: string) {
     try {
       const res = await api.redactFinding(findingId);
-      onNotify(`Redacted "${res.finding.attachmentFilename}" on ticket #${res.finding.ticketId}`);
+      onNotify(`Redacted attachment #${res.finding.attachmentId} on ticket #${res.finding.ticketId}`);
       await refreshAll();
     } catch (err) {
       setError((err as Error).message);
@@ -184,8 +187,8 @@ export function Dashboard({ api, onInspectTicket, onNotify }: Props) {
     try {
       const res = await api.simulateTicket({
         ticketId: simTicketId,
-        subject: simSubject,
-        assigneeName: simAssignee,
+        assigneeId: simAssignee || 'agent_sim_1',
+        lastCommentId: `cmt_${Date.now()}`,
         transcriptText: simTranscript,
         attachments: simFile
           ? [
@@ -200,9 +203,11 @@ export function Dashboard({ api, onInspectTicket, onNotify }: Props) {
           : [],
       });
       await refreshAll();
-      onNotify(
-        `Scanned #${simTicketId}: QA ${res.evaluation.overallScore}/100 · PII ${res.evaluation.piiDetected ? res.evaluation.piiSeverity.toUpperCase() : 'Clean'} (${res.evaluation.latencyMs}ms)`,
-      );
+      if (res.evaluation) {
+        onNotify(
+          `Scanned #${simTicketId}: QA ${res.evaluation.overallScore}/100 · PII ${res.evaluation.piiDetected ? res.evaluation.piiSeverity.toUpperCase() : 'Clean'} (${res.evaluation.latencyMs}ms)`,
+        );
+      }
       onInspectTicket(simTicketId);
     } catch (err) {
       setError((err as Error).message);
@@ -446,7 +451,7 @@ export function Dashboard({ api, onInspectTicket, onNotify }: Props) {
                                     #{f.ticketId}
                                   </button>
                                 </td>
-                                <td className="mono">{f.attachmentFilename}</td>
+                                <td className="mono">#{f.attachmentId} (cmt #{f.commentId})</td>
                                 <td>
                                   <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                                     {f.piiCategories.map((c) => (
@@ -502,8 +507,8 @@ export function Dashboard({ api, onInspectTicket, onNotify }: Props) {
                           <thead>
                             <tr>
                               <th>Ticket</th>
-                              <th>Subject</th>
-                              <th>Assignee</th>
+                              <th>Rubric</th>
+                              <th>Assignee ID</th>
                               <th>Score</th>
                               <th>QA Status</th>
                               <th>PII Guardrail</th>
@@ -522,8 +527,8 @@ export function Dashboard({ api, onInspectTicket, onNotify }: Props) {
                                     #{ev.ticketId}
                                   </button>
                                 </td>
-                                <td style={{ maxWidth: 260 }}>{ev.ticketSubject}</td>
-                                <td>{ev.assigneeName}</td>
+                                <td style={{ maxWidth: 260 }}>{ev.rubricName}</td>
+                                <td className="mono">{ev.assigneeId}</td>
                                 <td className="mono" style={{ fontWeight: 700 }}>
                                   {ev.overallScore}/100
                                 </td>
@@ -570,6 +575,9 @@ export function Dashboard({ api, onInspectTicket, onNotify }: Props) {
                               name: selected.name,
                               description: selected.description,
                               isDefault: selected.isDefault,
+                              brandIds: selected.brandIds ?? [],
+                              groupIds: selected.groupIds ?? [],
+                              excludeTags: selected.excludeTags ?? [],
                               passScoreThreshold: selected.passScoreThreshold,
                               criteria: selected.criteria,
                               piiConfig: selected.piiConfig,

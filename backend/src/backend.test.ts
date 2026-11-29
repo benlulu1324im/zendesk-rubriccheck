@@ -1,8 +1,23 @@
 import crypto from 'node:crypto';
+import type { Firestore } from '@google-cloud/firestore';
+import { DEFAULT_SAAS_RUBRIC } from '@rubriccheck/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
+import { FirestoreRepository } from './db/firestoreRepository.js';
 import { SqliteRepository } from './db/repository.js';
+import {
+  EvaluationOrchestrator,
+  computeContentFingerprint,
+} from './services/evaluationOrchestrator.js';
+import {
+  FallbackCapExceededError,
+  GeminiDecisionEngine,
+  MAX_TRANSCRIPT_CHARS,
+  type FallbackAlertPayload,
+} from './services/geminiDecision.js';
+import { ZafAuthService } from './services/zafAuth.js';
+import { ZendeskClient } from './services/zendeskClient.js';
 import {
   decryptSecret,
   encryptSecret,
@@ -10,6 +25,132 @@ import {
   verifyRs256Jwt,
   verifyZendeskWebhookSignature,
 } from './utils/crypto.js';
+
+/**
+ * Minimal faithful in-memory Firestore emulator supporting collections, subcollections,
+ * doc.create (ALREADY_EXISTS code 6), set(merge), update, where/orderBy/limit, batch, and runTransaction.
+ */
+function createInMemoryFirestore(): {
+  firestore: Firestore;
+  store: Map<string, Record<string, unknown>>;
+} {
+  const store = new Map<string, Record<string, unknown>>();
+
+  const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
+
+  const makeDocRef = (path: string) => ({
+    id: path.split('/').pop()!,
+    path,
+    collection: (name: string) => makeColRef(`${path}/${name}`),
+    get: async () => {
+      const data = store.get(path);
+      return {
+        id: path.split('/').pop()!,
+        exists: data !== undefined,
+        data: () => (data !== undefined ? clone(data) : undefined),
+      };
+    },
+    set: async (data: Record<string, unknown>, opts?: { merge?: boolean }) => {
+      if (opts?.merge && store.has(path)) {
+        store.set(path, { ...store.get(path)!, ...clone(data) });
+      } else {
+        store.set(path, clone(data));
+      }
+    },
+    update: async (data: Record<string, unknown>) => {
+      if (!store.has(path)) throw new Error(`Document ${path} does not exist`);
+      store.set(path, { ...store.get(path)!, ...clone(data) });
+    },
+    create: async (data: Record<string, unknown>) => {
+      if (store.has(path)) {
+        const err = new Error('ALREADY_EXISTS') as Error & { code: number };
+        err.code = 6;
+        throw err;
+      }
+      store.set(path, clone(data));
+    },
+  });
+
+  const makeQuery = (
+    prefix: string,
+    filters: Array<{ field: string; value: unknown }> = [],
+    order: { field: string; dir: 'asc' | 'desc' } | null = null,
+    limitNum: number | null = null,
+  ) => ({
+    where: (field: string, _op: string, value: unknown) =>
+      makeQuery(prefix, [...filters, { field, value }], order, limitNum),
+    orderBy: (field: string, dir: 'asc' | 'desc' = 'asc') =>
+      makeQuery(prefix, filters, { field, dir }, limitNum),
+    limit: (n: number) => makeQuery(prefix, filters, order, n),
+    get: async () => {
+      const depth = prefix.split('/').length + 1;
+      let entries = Array.from(store.entries())
+        .filter(([k]) => k.startsWith(`${prefix}/`) && k.split('/').length === depth)
+        .map(([k, v]) => ({ id: k.split('/').pop()!, data: clone(v) }));
+      for (const f of filters) {
+        entries = entries.filter((e) => e.data[f.field] === f.value);
+      }
+      if (order) {
+        entries.sort((a, b) => {
+          const av = String(a.data[order.field] ?? '');
+          const bv = String(b.data[order.field] ?? '');
+          return order.dir === 'desc' ? bv.localeCompare(av) : av.localeCompare(bv);
+        });
+      }
+      if (limitNum !== null) {
+        entries = entries.slice(0, limitNum);
+      }
+      return {
+        docs: entries.map((e) => ({
+          id: e.id,
+          exists: true,
+          data: () => e.data,
+        })),
+      };
+    },
+  });
+
+  const makeColRef = (prefix: string) => ({
+    doc: (id: string) => makeDocRef(`${prefix}/${id}`),
+    ...makeQuery(prefix),
+  });
+
+  const firestore = {
+    collection: (name: string) => makeColRef(name),
+    batch: () => {
+      const ops: Array<() => Promise<void>> = [];
+      return {
+        set: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>, opts?: { merge?: boolean }) => {
+          ops.push(() => ref.set(data, opts));
+        },
+        update: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) => {
+          ops.push(() => ref.update(data));
+        },
+        commit: async () => {
+          for (const op of ops) await op();
+        },
+      };
+    },
+    runTransaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
+      const txOps: Array<() => Promise<void>> = [];
+      const tx = {
+        get: (ref: ReturnType<typeof makeDocRef>) => ref.get(),
+        set: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>, opts?: { merge?: boolean }) => {
+          txOps.push(() => ref.set(data, opts));
+        },
+        update: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) => {
+          txOps.push(() => ref.update(data));
+        },
+      };
+      const result = await fn(tx);
+      for (const op of txOps) await op();
+      return result;
+    },
+    terminate: async () => {},
+  } as unknown as Firestore;
+
+  return { firestore, store };
+}
 
 describe('Crypto & Webhook Verification', () => {
   it('encrypts and decrypts OAuth tokens using AES-256-GCM', () => {
@@ -87,17 +228,98 @@ describe('Crypto & Webhook Verification', () => {
     const verified = verifyRs256Jwt(`${header}.${payload}.${sig}`, pubPem, now);
     expect(verified.iss).toBe('https://acme.zendesk.com');
 
-    // Reject alg=none
     const noneHeader = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
     expect(() => verifyRs256Jwt(`${noneHeader}.${payload}.`, pubPem, now)).toThrow(/Disallowed/);
 
-    // Reject HS256 signed with public key PEM
     const hsHeader = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
     const hsSig = crypto
       .createHmac('sha256', pubPem)
       .update(`${hsHeader}.${payload}`)
       .digest('base64url');
     expect(() => verifyRs256Jwt(`${hsHeader}.${payload}.${hsSig}`, pubPem, now)).toThrow(/Disallowed/);
+  });
+});
+
+describe('FirestoreRepository — Persistence, Atomic Quota & Zero Ticket Content Storage', () => {
+  it('persists encrypted OAuth, runs atomic quota transactions, enforces idempotency, and stores ZERO ticket content', async () => {
+    const { firestore, store } = createInMemoryFirestore();
+    const repo = new FirestoreRepository({ databaseId: 'rubriccheck-prod', firestore });
+    const encKey = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    const tenant = await repo.getOrCreateTenant('luflow');
+    expect(tenant.planTier).toBe('free');
+    expect(tenant.monthlyTicketCount).toBe(0);
+
+    // AES-256-GCM encrypted OAuth & webhook persistence
+    await repo.updateTenantOAuth(tenant.id, {
+      accessTokenEnc: encryptSecret('access_secret_token', encKey),
+      refreshTokenEnc: encryptSecret('refresh_secret_token', encKey),
+      expiresAt: new Date(Date.now() + 1800_000).toISOString(),
+    });
+    await repo.updateTenantWebhook(tenant.id, 'wh_01', encryptSecret('wh_secret_123', encKey));
+
+    // Re-instantiate repository over same Firestore store (simulating Cloud Run restart)
+    const repoAfterRestart = new FirestoreRepository({ databaseId: 'rubriccheck-prod', firestore });
+    const loaded = await repoAfterRestart.getTenantBySubdomain('luflow');
+    expect(loaded?.oauthConnected).toBe(true);
+    expect(decryptSecret(loaded!.oauthAccessTokenEnc!, encKey)).toBe('access_secret_token');
+    expect(decryptSecret(loaded!.webhookSecretEnc!, encKey)).toBe('wh_secret_123');
+
+    // Atomic quota consumption up to Free limit (100)
+    const q1 = await repoAfterRestart.consumeTicketQuota(tenant.id);
+    expect(q1).toEqual({ allowed: true, used: 1, limit: 100 });
+
+    // Save minimized evaluation + PII finding
+    const rubric = await repoAfterRestart.getDefaultRubric(tenant.id);
+    const fp = computeContentFingerprint('cmt_99', ['att_1'], rubric.updatedAt);
+    const savedEval = await repoAfterRestart.saveEvaluation({
+      tenantId: tenant.id,
+      ticketId: '2',
+      assigneeId: '41094045783954',
+      rubricId: rubric.id,
+      rubricName: rubric.name,
+      contentFingerprint: fp,
+      overallScore: 84,
+      passed: true,
+      hasCriticalFail: false,
+      coachingPriority: 'none',
+      piiDetected: true,
+      piiSeverity: 'critical',
+      criteriaResults: [],
+      piiResults: [],
+      modelUsed: 'gemini-decision-1',
+      inputTokens: 1200,
+      latencyMs: 250,
+      attachmentCount: 1,
+    });
+    await repoAfterRestart.upsertPiiFinding({
+      tenantId: tenant.id,
+      evaluationId: savedEval.id,
+      ticketId: '2',
+      commentId: 'cmt_99',
+      attachmentId: 'att_1',
+      piiCategories: ['credit_card'],
+      maxProbability: 0.98,
+      confidence: 0.97,
+      status: 'flagged',
+    });
+
+    // Verify ZERO ticketSubject, assigneeName, attachmentUrl, or attachmentFilename anywhere in Firestore
+    for (const doc of store.values()) {
+      expect(doc).not.toHaveProperty('ticketSubject');
+      expect(doc).not.toHaveProperty('assigneeName');
+      expect(doc).not.toHaveProperty('attachmentUrl');
+      expect(doc).not.toHaveProperty('attachmentFilename');
+    }
+
+    // Verify O(1) ticket_latest lookup survives restart
+    const latest = await repoAfterRestart.getLatestEvaluationForTicket(tenant.id, '2');
+    expect(latest?.contentFingerprint).toBe(fp);
+    expect(latest?.assigneeId).toBe('41094045783954');
+
+    // Billing idempotency via doc.create ALREADY_EXISTS
+    expect(await repoAfterRestart.recordBillingEventIfNew('evt_001', 'subscription.activated')).toBe(true);
+    expect(await repoAfterRestart.recordBillingEventIfNew('evt_001', 'subscription.activated')).toBe(false);
   });
 });
 
@@ -149,8 +371,8 @@ describe('RubricCheck Backend End-to-End Flows', () => {
       },
       body: JSON.stringify({
         ticketId: '10482',
-        subject: 'Double charge on my Visa card',
-        assigneeName: 'Noa Tal',
+        assigneeId: 'agent_42',
+        lastCommentId: 'cmt_551',
         transcriptText:
           'Customer: Attached a photo of my Visa card 4532-1190-8821-4242 for refund.\nAgent: Thank you! I verified your invoice and refunded the duplicate charge today.',
         attachments: [
@@ -167,16 +389,19 @@ describe('RubricCheck Backend End-to-End Flows', () => {
 
     expect(simRes.status).toBe(200);
     const outcome = (await simRes.json()) as {
-      evaluation: { overallScore: number; piiDetected: boolean; piiSeverity: string };
-      piiFindings: Array<{ id: string; status: string; piiCategories: string[] }>;
+      evaluation: { overallScore: number; piiDetected: boolean; piiSeverity: string; assigneeId: string };
+      piiFindings: Array<{ id: string; status: string; piiCategories: string[]; attachmentId: string }>;
+      cached: boolean;
     };
+    expect(outcome.cached).toBe(false);
     expect(outcome.evaluation.piiDetected).toBe(true);
     expect(outcome.evaluation.piiSeverity).toBe('critical');
+    expect(outcome.evaluation.assigneeId).toBe('agent_42');
     expect(outcome.piiFindings).toHaveLength(1);
     expect(outcome.piiFindings[0].status).toBe('flagged');
+    expect(outcome.piiFindings[0].attachmentId).toBe('att_991');
     expect(outcome.piiFindings[0].piiCategories).toContain('credit_card');
 
-    // One-click redact
     const redactRes = await app.request(`/api/pii/${outcome.piiFindings[0].id}/redact`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
@@ -186,16 +411,342 @@ describe('RubricCheck Backend End-to-End Flows', () => {
     expect(redacted.finding.status).toBe('redacted');
   });
 
+  it('enforces Multi-Brand / Group Routing strictly on Scale plan and selects matching rubric by priority', async () => {
+    const token = await getDevToken('scale-org');
+
+    // Free plan cannot create a rubric with brandIds / groupIds
+    const denied = await app.request('/api/rubrics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        ...DEFAULT_SAAS_RUBRIC,
+        name: 'VIP Brand Rubric',
+        isDefault: false,
+        brandIds: ['brand_vip'],
+      }),
+    });
+    expect(denied.status).toBe(403);
+
+    // Upgrade tenant to Scale
+    await repo.updateTenantBilling('scale-org', { planTier: 'scale', paddleStatus: 'active' });
+
+    // Create Brand-only rubric & Brand+Group rubric on Scale
+    const rBrandRes = await app.request('/api/rubrics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        ...DEFAULT_SAAS_RUBRIC,
+        name: 'Enterprise Brand Rubric',
+        isDefault: false,
+        brandIds: ['brand_ent'],
+        groupIds: [],
+      }),
+    });
+    expect(rBrandRes.status).toBe(201);
+    const rBrand = ((await rBrandRes.json()) as { rubric: { id: string } }).rubric;
+
+    const rBothRes = await app.request('/api/rubrics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        ...DEFAULT_SAAS_RUBRIC,
+        name: 'Enterprise Billing Tier-2 Rubric',
+        isDefault: false,
+        brandIds: ['brand_ent'],
+        groupIds: ['grp_billing'],
+      }),
+    });
+    expect(rBothRes.status).toBe(201);
+    const rBoth = ((await rBothRes.json()) as { rubric: { id: string } }).rubric;
+
+    // Simulate ticket matching Brand + Group -> routes to rBoth
+    const evalBoth = await app.request('/api/tickets/simulate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        ticketId: '9001',
+        brandId: 'brand_ent',
+        groupId: 'grp_billing',
+        lastCommentId: 'cmt_1',
+        transcriptText: 'Customer: Invoice question.\nAgent: Happy to clarify your invoice right away.',
+      }),
+    });
+    expect(evalBoth.status).toBe(200);
+    const bodyBoth = (await evalBoth.json()) as { evaluation: { rubricId: string } };
+    expect(bodyBoth.evaluation.rubricId).toBe(rBoth.id);
+
+    // Simulate ticket matching Brand only -> routes to rBrand
+    const evalBrand = await app.request('/api/tickets/simulate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        ticketId: '9002',
+        brandId: 'brand_ent',
+        groupId: 'grp_general',
+        lastCommentId: 'cmt_2',
+        transcriptText: 'Customer: Setup question.\nAgent: Here are the setup steps clearly outlined.',
+      }),
+    });
+    const bodyBrand = (await evalBrand.json()) as { evaluation: { rubricId: string } };
+    expect(bodyBrand.evaluation.rubricId).toBe(rBrand.id);
+  });
+
+  it('returns cached evaluation at $0 cost and 0 quota when fingerprint is unchanged, and re-scans on any change', async () => {
+    const token = await getDevToken('cache-org');
+    const payload = {
+      ticketId: '777',
+      assigneeId: 'agent_7',
+      lastCommentId: 'cmt_100',
+      transcriptText: 'Customer: How do I reset MFA?\nAgent: Follow Settings > Security > Reset MFA.',
+      attachments: [
+        { attachmentId: 'att_a', commentId: 'cmt_100', filename: 'ok.png', mimeType: 'image/png' },
+      ],
+    };
+
+    // 1st scan -> misses cache, consumes 1 quota
+    const first = (await (
+      await app.request('/api/tickets/simulate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      })
+    ).json()) as { cached: boolean; quota: { used: number }; evaluation: { id: string } };
+    expect(first.cached).toBe(false);
+    expect(first.quota.used).toBe(1);
+
+    // 2nd identical scan -> hits exact SHA-256 fingerprint cache, consumes 0 quota!
+    const second = (await (
+      await app.request('/api/tickets/simulate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      })
+    ).json()) as { cached: boolean; quota: { used: number }; evaluation: { id: string } };
+    expect(second.cached).toBe(true);
+    expect(second.quota.used).toBe(1);
+    expect(second.evaluation.id).toBe(first.evaluation.id);
+
+    // 3rd scan with new commentId -> fingerprint changes, re-scans cleanly!
+    const third = (await (
+      await app.request('/api/tickets/simulate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ...payload, lastCommentId: 'cmt_101' }),
+      })
+    ).json()) as { cached: boolean; quota: { used: number }; evaluation: { id: string } };
+    expect(third.cached).toBe(false);
+    expect(third.quota.used).toBe(2);
+    expect(third.evaluation.id).not.toBe(first.evaluation.id);
+  });
+
+  it('skips mid-thread text-only comment_added webhooks and honors admin exclusion tags', async () => {
+    const tenant = await repo.getOrCreateTenant('wh-org');
+    const encKey = loadConfig({ NODE_ENV: 'test' }).encryptionKey;
+    await repo.updateTenantOAuth(tenant.id, {
+      accessTokenEnc: encryptSecret('tok', encKey),
+      refreshTokenEnc: null,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+
+    // Plain mid-thread text reply -> ignored so customer quota is preserved
+    const midThread = await app.request('/webhooks/zendesk?subdomain=wh-org', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'zen:event-type:ticket.comment_added',
+        detail: { id: 501, comment: { body: 'Thanks, checking now!', attachments: [] } },
+      }),
+    });
+    expect(midThread.status).toBe(200);
+    const midJson = (await midThread.json()) as { queued: boolean; reason?: string };
+    expect(midJson.queued).toBe(false);
+    expect(midJson.reason).toBe('awaiting_solved_or_attachment');
+
+    // Admin exclusion tag check via orchestrator
+    const defRubric = await repo.getDefaultRubric(tenant.id);
+    await repo.updateRubric(tenant.id, defRubric.id, {
+      ...DEFAULT_SAAS_RUBRIC,
+      excludeTags: ['internal_qa_skip'],
+    });
+    const config = loadConfig({ NODE_ENV: 'test' });
+    const orchestrator = new EvaluationOrchestrator(
+      repo,
+      new GeminiDecisionEngine(config, fetch, repo),
+      new ZendeskClient(config, repo),
+    );
+    const skipped = await orchestrator.evaluateBundle(tenant, {
+      ticketId: '502',
+      assigneeId: 'agent_1',
+      lastCommentId: 'cmt_9',
+      tags: ['billing', 'internal_qa_skip'],
+      transcriptText: 'Customer: Test internal ticket.\nAgent: Done.',
+      attachments: [],
+      triggerSource: 'webhook',
+    });
+    expect(skipped.skipped).toBe(true);
+    expect(skipped.skipReason).toBe('excluded_tag:internal_qa_skip');
+    expect(skipped.quota.used).toBe(0);
+  });
+
+  it('truncates input to 35,000 chars, throttles fallback alerts to 1/hour, and enforces MAX_DAILY_FALLBACK_CALLS', async () => {
+    const alerts: FallbackAlertPayload[] = [];
+    let capturedPrimaryTextLen = 0;
+    let capturedFallbackASeqLen = 0;
+    let fallbackHttpCalls = 0;
+
+    const mockFetch: typeof fetch = async (url, init) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/v1beta/decisions')) {
+        const primaryBody = JSON.parse(String(init?.body ?? '{}')) as {
+          input: Array<{ type: string; text?: string }>;
+        };
+        capturedPrimaryTextLen = primaryBody.input[0]?.text?.length ?? 0;
+        return new Response('Service Unavailable', { status: 503 });
+      }
+      fallbackHttpCalls += 1;
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        input: Array<{ type: string; text?: string }>;
+      };
+      const promptText = body.input[0]?.text ?? '';
+      capturedFallbackASeqLen = (promptText.split('Ticket Context:\n')[1] ?? '').length;
+      const answers: Record<string, unknown> = {
+        qa_empathy_tone: { type: 'score', score: 3, confidence: 0.9 },
+        qa_accuracy_clarity: { type: 'score', score: 3, confidence: 0.9 },
+        qa_resolution_completeness: { type: 'score', score: 3, confidence: 0.9 },
+        qa_no_unauthorized_promises: { type: 'noul', noul: 0.92, confidence: 0.91 },
+        qa_acknowledged_attachments: { type: 'noul', noul: 0.9, confidence: 0.9 },
+        pii_credit_card: { type: 'noul', noul: 0.02, confidence: 0.98 },
+        pii_gov_id: { type: 'noul', noul: 0.01, confidence: 0.99 },
+        pii_ssn_national_id: { type: 'noul', noul: 0.01, confidence: 0.99 },
+        pii_api_key_secret: { type: 'noul', noul: 0.01, confidence: 0.99 },
+        pii_password_credentials: { type: 'noul', noul: 0.01, confidence: 0.99 },
+        pii_bank_iban: { type: 'noul', noul: 0.01, confidence: 0.99 },
+        pii_severity: { type: 'choice', choice: 'none', confidence: 0.99 },
+        coaching_priority: { type: 'choice', choice: 'none', confidence: 0.95 },
+      };
+      return new Response(
+        JSON.stringify({
+          output_text: JSON.stringify({ answers }),
+          usage: { input_tokens: 900, output_tokens: 180 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      GEMINI_API_KEY: 'test-paid-key',
+      GEMINI_ALLOW_FALLBACK: 'true',
+      MAX_DAILY_FALLBACK_CALLS: '2',
+      ALERT_EMAIL: 'support@luflow.dev',
+    });
+    const engine = new GeminiDecisionEngine(config, mockFetch, repo, async (payload) => {
+      alerts.push(payload);
+    });
+
+    // Huge 60,000-char spam thread gets truncated to exactly 35,000 chars on both primary and fallback
+    const spamTranscript = 'A'.repeat(60_000);
+    const res1 = await engine.evaluate(DEFAULT_SAAS_RUBRIC, spamTranscript, []);
+    expect(res1.usedFallback).toBe(true);
+    expect(res1.modelUsed).toContain('gemini-3.5-flash-lite');
+    expect(capturedPrimaryTextLen).toBe(MAX_TRANSCRIPT_CHARS);
+    expect(capturedFallbackASeqLen).toBe(MAX_TRANSCRIPT_CHARS);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].alertRecipient).toBe('support@luflow.dev');
+    expect(alerts[0].errorCode).toBe('HTTP_503');
+
+    // 2nd fallback call within 1 hour succeeds, but alert is throttled (still 1 alert!)
+    const res2 = await engine.evaluate(DEFAULT_SAAS_RUBRIC, 'Short thread', []);
+    expect(res2.usedFallback).toBe(true);
+    expect(alerts).toHaveLength(1);
+    expect(fallbackHttpCalls).toBe(2);
+
+    // 3rd call exceeds MAX_DAILY_FALLBACK_CALLS=2 -> aborts BEFORE calling fallback model!
+    await expect(engine.evaluate(DEFAULT_SAAS_RUBRIC, 'Third thread', [])).rejects.toBeInstanceOf(
+      FallbackCapExceededError,
+    );
+    expect(fallbackHttpCalls).toBe(2);
+  });
+
+  it('enforces Rate Limit (429), blocks /api/session/dev (403) when ZENDESK_DEV_MODE=false, and accepts signed RS256 /zaf/sidebar', async () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+
+    const prodConfig = loadConfig({
+      NODE_ENV: 'production',
+      ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      SESSION_SECRET: 'super-strong-production-session-secret-64-chars-long',
+      ZENDESK_DEV_MODE: 'false',
+      ZENDESK_APP_ID: '1320392',
+      RATE_LIMIT_API_PER_MIN: '5',
+      FRONTEND_URL: 'https://rubriccheck-qa.example.run.app',
+    });
+
+    const mockZafAuth = new ZafAuthService(prodConfig, async () => new Response(pubPem, { status: 200 }));
+    const prodApp = createApp({ config: prodConfig, repo, zafAuth: mockZafAuth });
+
+    // 1. /api/session/dev is strictly blocked (403) in production mode
+    const devBlocked = await prodApp.request('/api/session/dev', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.10' },
+      body: JSON.stringify({ subdomain: 'luflow' }),
+    });
+    expect(devBlocked.status).toBe(403);
+
+    // 2. Rate limiter triggers 429 on 6th request within 60s from same IP
+    for (let i = 0; i < 4; i++) {
+      await prodApp.request('/api/rubrics/templates', {
+        headers: { 'x-forwarded-for': '203.0.113.10' },
+      });
+    }
+    const rateLimited = await prodApp.request('/api/rubrics/templates', {
+      headers: { 'x-forwarded-for': '203.0.113.10' },
+    });
+    expect(rateLimited.status).toBe(429);
+    expect(rateLimited.headers.get('retry-after')).toBeTruthy();
+
+    // 3. Valid RS256 signedUrls POST /zaf/sidebar succeeds and preserves origin & app_guid
+    const now = Math.floor(Date.now() / 1000);
+    const hdr = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+    const pay = Buffer.from(
+      JSON.stringify({
+        iss: 'https://luflow.zendesk.com',
+        sub: '41094045783954',
+        name: 'Lu Flow Admin',
+        email: 'support@luflow.dev',
+        exp: now + 300,
+      }),
+    ).toString('base64url');
+    const signer = crypto.createSign('RSA-SHA256');
+    signer.update(`${hdr}.${pay}`);
+    const jwt = `${hdr}.${pay}.${signer.sign(privateKey).toString('base64url')}`;
+
+    const form = new URLSearchParams({ token: jwt });
+    const zafRes = await prodApp.request(
+      '/zaf/sidebar?origin=https%3A%2F%2Fluflow.zendesk.com&app_guid=guid-123',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+      },
+    );
+    expect(zafRes.status).toBe(302);
+    const loc = zafRes.headers.get('location') ?? '';
+    expect(loc).toContain('view=sidebar');
+    expect(loc).toContain('embed=1');
+    expect(loc).toContain('subdomain=luflow');
+    expect(loc).toContain('app_guid=guid-123');
+    expect(loc).toContain('#session=');
+  });
+
   it('syncs Paddle Sandbox subscription upgrades/cancellations idempotently and enforces CSV export gating', async () => {
     const token = await getDevToken('beta-corp');
 
-    // Free plan cannot export CSV
     const deniedCsv = await app.request('/api/dashboard/export.csv', {
       headers: { Authorization: `Bearer ${token}` },
     });
     expect(deniedCsv.status).toBe(403);
 
-    // Upgrade to Growth via signed Paddle Sandbox webhook
     const subCreated = JSON.stringify({
       event_id: 'evt_growth_001',
       event_type: 'subscription.created',
@@ -217,7 +768,6 @@ describe('RubricCheck Backend End-to-End Flows', () => {
     });
     expect(wh1.status).toBe(200);
 
-    // Replay same event_id -> idempotent duplicate
     const whDup = await app.request('/webhooks/paddle', {
       method: 'POST',
       headers: {
@@ -229,14 +779,12 @@ describe('RubricCheck Backend End-to-End Flows', () => {
     const dupJson = (await whDup.json()) as { duplicate?: boolean };
     expect(dupJson.duplicate).toBe(true);
 
-    // Now CSV export succeeds on Growth
     const allowedCsv = await app.request('/api/dashboard/export.csv', {
       headers: { Authorization: `Bearer ${token}` },
     });
     expect(allowedCsv.status).toBe(200);
     expect(allowedCsv.headers.get('content-type')).toContain('text/csv');
 
-    // Cancel subscription -> downgrades cleanly to Free
     const subCanceled = JSON.stringify({
       event_id: 'evt_cancel_002',
       event_type: 'subscription.canceled',

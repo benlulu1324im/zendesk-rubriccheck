@@ -5,9 +5,12 @@ import type { InMemoryAttachment } from './geminiDecision.js';
 
 export interface ZendeskTicketBundle {
   ticketId: string;
-  subject: string;
   status: string;
-  assigneeName: string;
+  assigneeId: string;
+  brandId: string | null;
+  groupId: string | null;
+  lastCommentId: string;
+  attachmentIds: string[];
   tags: string[];
   transcriptText: string;
   attachments: InMemoryAttachment[];
@@ -272,6 +275,8 @@ export class ZendeskClient {
         subject?: string;
         status?: string;
         assignee_id?: number | null;
+        brand_id?: number | null;
+        group_id?: number | null;
         requester_id?: number | null;
         tags?: string[];
       };
@@ -301,19 +306,34 @@ export class ZendeskClient {
       userMap.set(u.id, { name: u.name ?? `User ${u.id}`, role: u.role ?? 'end-user' });
     }
 
-    const assignee = ticketData.ticket.assignee_id
+    const assigneeId = ticketData.ticket.assignee_id
+      ? String(ticketData.ticket.assignee_id)
+      : 'unassigned';
+    const assigneeLabel = ticketData.ticket.assignee_id
       ? userMap.get(ticketData.ticket.assignee_id)?.name ?? `Agent #${ticketData.ticket.assignee_id}`
       : 'Unassigned';
 
     const lines: string[] = [
       `Ticket #${ticketData.ticket.id} | Status: ${ticketData.ticket.status ?? 'unknown'}`,
       `Subject: ${ticketData.ticket.subject ?? '(no subject)'}`,
-      `Assignee: ${assignee}`,
+      `Assignee: ${assigneeLabel}`,
       '--- Conversation Transcript ---',
     ];
 
     const attachments: InMemoryAttachment[] = [];
+    const attachmentIds: string[] = [];
     let totalMediaBytes = 0;
+
+    // Exclude RubricCheck's own audit/warning notes from lastCommentId so writeback does not invalidate fingerprint cache
+    const nonSelfComments = commentsData.comments.filter(
+      (c) => !(c.body ?? '').includes('[RubricCheck PII Guardrail]'),
+    );
+    const lastCommentId =
+      nonSelfComments.length > 0
+        ? String(nonSelfComments[nonSelfComments.length - 1].id)
+        : commentsData.comments.length > 0
+          ? String(commentsData.comments[commentsData.comments.length - 1].id)
+          : '0';
 
     for (const c of commentsData.comments) {
       const author = userMap.get(c.author_id);
@@ -326,6 +346,7 @@ export class ZendeskClient {
 
       for (const att of c.attachments ?? []) {
         if (att.deleted) continue;
+        attachmentIds.push(String(att.id));
         if (attachments.length >= MAX_ATTACHMENTS_PER_TICKET) continue;
         const mime = (att.content_type || '').toLowerCase();
         if (!SUPPORTED_MEDIA_MIMES.has(mime)) continue;
@@ -357,9 +378,12 @@ export class ZendeskClient {
 
     return {
       ticketId: String(ticketData.ticket.id),
-      subject: ticketData.ticket.subject ?? '',
       status: ticketData.ticket.status ?? 'open',
-      assigneeName: assignee,
+      assigneeId,
+      brandId: ticketData.ticket.brand_id ? String(ticketData.ticket.brand_id) : null,
+      groupId: ticketData.ticket.group_id ? String(ticketData.ticket.group_id) : null,
+      lastCommentId,
+      attachmentIds,
       tags: ticketData.ticket.tags ?? [],
       transcriptText: lines.join('\n'),
       attachments,
@@ -467,6 +491,42 @@ export class ZendeskClient {
         throw new Error(`Zendesk internal note failed (${noteRes.status}): ${txt.slice(0, 300)}`);
       }
     }
+  }
+
+  /**
+   * Resolves a fresh, non-expired Zendesk attachment content_url transiently in RAM
+   * at redaction time so we NEVER persist attachment_url in Firestore.
+   */
+  async resolveAttachmentUrl(
+    tenant: TenantRecord,
+    ticketId: string,
+    commentId: string,
+    attachmentId: string,
+  ): Promise<string> {
+    const commentsRes = await this.zdFetch(
+      tenant,
+      `/api/v2/tickets/${encodeURIComponent(ticketId)}/comments.json`,
+    );
+    if (!commentsRes.ok) {
+      throw new Error(`Failed to resolve attachment URL from Zendesk (${commentsRes.status})`);
+    }
+    const data = (await commentsRes.json()) as {
+      comments: Array<{
+        id: number;
+        attachments?: Array<{ id: number; content_url: string; deleted?: boolean }>;
+      }>;
+    };
+    for (const c of data.comments) {
+      if (commentId && commentId !== '0' && String(c.id) !== commentId) continue;
+      const found = (c.attachments ?? []).find((a) => String(a.id) === attachmentId);
+      if (found?.content_url) return found.content_url;
+    }
+    // Fallback search across all comments in case commentId changed
+    for (const c of data.comments) {
+      const found = (c.attachments ?? []).find((a) => String(a.id) === attachmentId);
+      if (found?.content_url) return found.content_url;
+    }
+    throw new Error(`Attachment #${attachmentId} not found on Zendesk ticket #${ticketId}`);
   }
 
   /**

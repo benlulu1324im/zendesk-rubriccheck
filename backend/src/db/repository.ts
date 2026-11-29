@@ -36,10 +36,10 @@ export interface EvaluationRecord {
   id: string;
   tenantId: string;
   ticketId: string;
-  ticketSubject: string;
-  assigneeName: string;
+  assigneeId: string;
   rubricId: string;
   rubricName: string;
+  contentFingerprint: string;
   overallScore: number;
   passed: boolean;
   hasCriticalFail: boolean;
@@ -62,8 +62,6 @@ export interface PiiFindingRecord {
   ticketId: string;
   commentId: string;
   attachmentId: string;
-  attachmentFilename: string;
-  attachmentUrl: string;
   piiCategories: PiiCategory[];
   maxProbability: number;
   confidence: number;
@@ -159,6 +157,11 @@ export interface Repository {
     actor: string,
   ): Promise<void>;
   recordBillingEventIfNew(eventId: string, eventType: string): Promise<boolean>;
+  tryConsumeDailyFallback(
+    dateKey: string,
+    maxCalls: number,
+  ): Promise<{ allowed: boolean; count: number; limit: number }>;
+  tryAcquireFallbackAlertWindow(nowMs: number, windowMs: number): Promise<boolean>;
   getDashboardOverview(tenantId: string): Promise<DashboardOverview>;
   close(): void;
 }
@@ -209,6 +212,9 @@ export class SqliteRepository implements Repository {
         description TEXT NOT NULL DEFAULT '',
         is_default INTEGER NOT NULL DEFAULT 0,
         is_active INTEGER NOT NULL DEFAULT 1,
+        brand_ids_json TEXT NOT NULL DEFAULT '[]',
+        group_ids_json TEXT NOT NULL DEFAULT '[]',
+        exclude_tags_json TEXT NOT NULL DEFAULT '[]',
         pass_score_threshold INTEGER NOT NULL DEFAULT 75,
         criteria_json TEXT NOT NULL,
         pii_config_json TEXT NOT NULL,
@@ -221,10 +227,10 @@ export class SqliteRepository implements Repository {
         id TEXT PRIMARY KEY,
         tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
         ticket_id TEXT NOT NULL,
-        ticket_subject TEXT NOT NULL DEFAULT '',
-        assignee_name TEXT NOT NULL DEFAULT 'Unassigned',
+        assignee_id TEXT NOT NULL DEFAULT 'unassigned',
         rubric_id TEXT NOT NULL,
         rubric_name TEXT NOT NULL,
+        content_fingerprint TEXT NOT NULL DEFAULT '',
         overall_score INTEGER NOT NULL,
         passed INTEGER NOT NULL,
         has_critical_fail INTEGER NOT NULL DEFAULT 0,
@@ -250,8 +256,6 @@ export class SqliteRepository implements Repository {
         ticket_id TEXT NOT NULL,
         comment_id TEXT NOT NULL,
         attachment_id TEXT NOT NULL,
-        attachment_filename TEXT NOT NULL,
-        attachment_url TEXT NOT NULL,
         pii_categories_json TEXT NOT NULL,
         max_probability REAL NOT NULL,
         confidence REAL NOT NULL,
@@ -266,6 +270,18 @@ export class SqliteRepository implements Repository {
         event_id TEXT PRIMARY KEY,
         event_type TEXT NOT NULL,
         processed_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS fallback_daily (
+        date_key TEXT PRIMARY KEY,
+        count INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS system_state (
+        key TEXT PRIMARY KEY,
+        value_num INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
       );
     `);
   }
@@ -302,6 +318,9 @@ export class SqliteRepository implements Repository {
       description: String(row.description ?? ''),
       isDefault: Boolean(row.is_default),
       isActive: Boolean(row.is_active),
+      brandIds: JSON.parse(String(row.brand_ids_json ?? '[]')),
+      groupIds: JSON.parse(String(row.group_ids_json ?? '[]')),
+      excludeTags: JSON.parse(String(row.exclude_tags_json ?? '[]')),
       passScoreThreshold: Number(row.pass_score_threshold ?? 75),
       criteria: JSON.parse(String(row.criteria_json)),
       piiConfig: JSON.parse(String(row.pii_config_json)),
@@ -316,10 +335,10 @@ export class SqliteRepository implements Repository {
       id: String(row.id),
       tenantId: String(row.tenant_id),
       ticketId: String(row.ticket_id),
-      ticketSubject: String(row.ticket_subject ?? ''),
-      assigneeName: String(row.assignee_name ?? 'Unassigned'),
+      assigneeId: String(row.assignee_id ?? 'unassigned'),
       rubricId: String(row.rubric_id),
       rubricName: String(row.rubric_name),
+      contentFingerprint: String(row.content_fingerprint ?? ''),
       overallScore: Number(row.overall_score),
       passed: Boolean(row.passed),
       hasCriticalFail: Boolean(row.has_critical_fail),
@@ -344,8 +363,6 @@ export class SqliteRepository implements Repository {
       ticketId: String(row.ticket_id),
       commentId: String(row.comment_id),
       attachmentId: String(row.attachment_id),
-      attachmentFilename: String(row.attachment_filename),
-      attachmentUrl: String(row.attachment_url),
       piiCategories: JSON.parse(String(row.pii_categories_json)),
       maxProbability: Number(row.max_probability),
       confidence: Number(row.confidence),
@@ -531,8 +548,9 @@ export class SqliteRepository implements Repository {
     this.db
       .prepare(
         `INSERT INTO rubrics
-          (id, tenant_id, name, description, is_default, is_active, pass_score_threshold, criteria_json, pii_config_json, auto_tag_config_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+          (id, tenant_id, name, description, is_default, is_active, brand_ids_json, group_ids_json, exclude_tags_json,
+           pass_score_threshold, criteria_json, pii_config_json, auto_tag_config_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -540,6 +558,9 @@ export class SqliteRepository implements Repository {
         input.name,
         input.description,
         input.isDefault ? 1 : 0,
+        JSON.stringify(input.brandIds ?? []),
+        JSON.stringify(input.groupIds ?? []),
+        JSON.stringify(input.excludeTags ?? []),
         input.passScoreThreshold,
         JSON.stringify(input.criteria),
         JSON.stringify(input.piiConfig),
@@ -564,14 +585,17 @@ export class SqliteRepository implements Repository {
     this.db
       .prepare(
         `UPDATE rubrics
-         SET name = ?, description = ?, is_default = ?, pass_score_threshold = ?,
-             criteria_json = ?, pii_config_json = ?, auto_tag_config_json = ?, updated_at = ?
+         SET name = ?, description = ?, is_default = ?, brand_ids_json = ?, group_ids_json = ?, exclude_tags_json = ?,
+             pass_score_threshold = ?, criteria_json = ?, pii_config_json = ?, auto_tag_config_json = ?, updated_at = ?
          WHERE tenant_id = ? AND id = ?`,
       )
       .run(
         input.name,
         input.description,
         input.isDefault ? 1 : 0,
+        JSON.stringify(input.brandIds ?? []),
+        JSON.stringify(input.groupIds ?? []),
+        JSON.stringify(input.excludeTags ?? []),
         input.passScoreThreshold,
         JSON.stringify(input.criteria),
         JSON.stringify(input.piiConfig),
@@ -604,7 +628,7 @@ export class SqliteRepository implements Repository {
     this.db
       .prepare(
         `INSERT INTO evaluations
-          (id, tenant_id, ticket_id, ticket_subject, assignee_name, rubric_id, rubric_name,
+          (id, tenant_id, ticket_id, assignee_id, rubric_id, rubric_name, content_fingerprint,
            overall_score, passed, has_critical_fail, coaching_priority, pii_detected, pii_severity,
            criteria_results_json, pii_results_json, model_used, input_tokens, latency_ms, attachment_count, evaluated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -613,10 +637,10 @@ export class SqliteRepository implements Repository {
         id,
         record.tenantId,
         record.ticketId,
-        record.ticketSubject,
-        record.assigneeName,
+        record.assigneeId,
         record.rubricId,
         record.rubricName,
+        record.contentFingerprint,
         record.overallScore,
         record.passed ? 1 : 0,
         record.hasCriticalFail ? 1 : 0,
@@ -689,9 +713,9 @@ export class SqliteRepository implements Repository {
     this.db
       .prepare(
         `INSERT INTO pii_findings
-          (id, tenant_id, evaluation_id, ticket_id, comment_id, attachment_id, attachment_filename,
-           attachment_url, pii_categories_json, max_probability, confidence, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, tenant_id, evaluation_id, ticket_id, comment_id, attachment_id,
+           pii_categories_json, max_probability, confidence, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -700,8 +724,6 @@ export class SqliteRepository implements Repository {
         finding.ticketId,
         finding.commentId,
         finding.attachmentId,
-        finding.attachmentFilename,
-        finding.attachmentUrl,
         JSON.stringify(finding.piiCategories),
         finding.maxProbability,
         finding.confidence,
@@ -785,6 +807,45 @@ export class SqliteRepository implements Repository {
       )
       .run(eventId, eventType, now);
     return Number(res.changes) > 0;
+  }
+
+  async tryConsumeDailyFallback(
+    dateKey: string,
+    maxCalls: number,
+  ): Promise<{ allowed: boolean; count: number; limit: number }> {
+    const now = new Date().toISOString();
+    const row = this.db
+      .prepare(`SELECT count FROM fallback_daily WHERE date_key = ?`)
+      .get(dateKey) as { count?: number } | undefined;
+    const current = Number(row?.count ?? 0);
+    if (current >= maxCalls) {
+      return { allowed: false, count: current, limit: maxCalls };
+    }
+    const next = current + 1;
+    this.db
+      .prepare(
+        `INSERT INTO fallback_daily (date_key, count, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(date_key) DO UPDATE SET count = excluded.count, updated_at = excluded.updated_at`,
+      )
+      .run(dateKey, next, now);
+    return { allowed: true, count: next, limit: maxCalls };
+  }
+
+  async tryAcquireFallbackAlertWindow(nowMs: number, windowMs: number): Promise<boolean> {
+    const row = this.db
+      .prepare(`SELECT value_num FROM system_state WHERE key = 'fallback_last_alert_ms'`)
+      .get() as { value_num?: number } | undefined;
+    const lastMs = Number(row?.value_num ?? 0);
+    if (lastMs > 0 && nowMs - lastMs < windowMs) {
+      return false;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO system_state (key, value_num, updated_at) VALUES ('fallback_last_alert_ms', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_num = excluded.value_num, updated_at = excluded.updated_at`,
+      )
+      .run(nowMs, new Date(nowMs).toISOString());
+    return true;
   }
 
   async getDashboardOverview(tenantId: string): Promise<DashboardOverview> {

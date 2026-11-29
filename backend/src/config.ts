@@ -10,10 +10,16 @@ export interface AppConfig {
   dbDriver: 'sqlite' | 'firestore';
   sqlitePath: string;
   gcpProjectId: string;
+  firestoreDatabaseId: string;
   geminiApiKey: string;
   geminiDecisionModel: string;
   geminiFallbackModel: string;
   geminiAllowFallback: boolean;
+  maxDailyFallbackCalls: number;
+  alertEmail: string;
+  alertWebhookUrl: string;
+  rateLimitApiPerMin: number;
+  rateLimitWebhookPerMin: number;
   zendeskAppId: string;
   zendeskOAuthClientId: string;
   zendeskOAuthClientSecret: string;
@@ -82,19 +88,35 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     frontendUrl: (env.FRONTEND_URL ?? 'http://localhost:5173').replace(/\/$/, ''),
     encryptionKey,
     sessionSecret,
-    dbDriver: env.DB_DRIVER === 'firestore' ? 'firestore' : 'sqlite',
+    dbDriver:
+      env.DB_DRIVER === 'firestore'
+        ? 'firestore'
+        : env.DB_DRIVER === 'sqlite'
+          ? 'sqlite'
+          : nodeEnv === 'production'
+            ? 'firestore'
+            : 'sqlite',
     sqlitePath: env.SQLITE_PATH ?? './data/rubriccheck.sqlite',
     gcpProjectId: env.GCP_PROJECT_ID ?? env.GOOGLE_CLOUD_PROJECT ?? '',
+    firestoreDatabaseId: env.FIRESTORE_DATABASE_ID ?? 'rubriccheck-prod',
     geminiApiKey: env.GEMINI_API_KEY ?? '',
     geminiDecisionModel: env.GEMINI_DECISION_MODEL ?? 'gemini-decision-1',
     geminiFallbackModel: env.GEMINI_FALLBACK_MODEL ?? 'gemini-3.5-flash-lite',
     geminiAllowFallback: env.GEMINI_ALLOW_FALLBACK !== 'false',
+    maxDailyFallbackCalls: Math.max(1, Number(env.MAX_DAILY_FALLBACK_CALLS ?? 200)),
+    alertEmail: env.ALERT_EMAIL ?? 'support@luflow.dev',
+    alertWebhookUrl: env.ALERT_WEBHOOK_URL ?? '',
+    rateLimitApiPerMin: Math.max(5, Number(env.RATE_LIMIT_API_PER_MIN ?? 120)),
+    rateLimitWebhookPerMin: Math.max(10, Number(env.RATE_LIMIT_WEBHOOK_PER_MIN ?? 240)),
     zendeskAppId: env.ZENDESK_APP_ID ?? '',
     zendeskOAuthClientId: env.ZENDESK_OAUTH_CLIENT_ID ?? 'zdg-rubriccheck-qa',
     zendeskOAuthClientSecret: env.ZENDESK_OAUTH_CLIENT_SECRET ?? '',
     zendeskOAuthScopes:
       env.ZENDESK_OAUTH_SCOPES ?? 'tickets:read tickets:write webhooks:read webhooks:write',
-    zendeskDevMode: env.ZENDESK_DEV_MODE === 'true' || nodeEnv !== 'production',
+    zendeskDevMode:
+      env.ZENDESK_DEV_MODE !== undefined
+        ? env.ZENDESK_DEV_MODE === 'true'
+        : nodeEnv !== 'production',
     paddleEnv,
     paddleApiKey: env.PADDLE_API_KEY ?? '',
     paddleWebhookSecret: env.PADDLE_WEBHOOK_SECRET ?? '',

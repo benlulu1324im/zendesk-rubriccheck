@@ -70,13 +70,17 @@ export function TicketSidebar({
         setEvaluation(res.evaluation);
         setFindings(res.piiFindings);
         setQuota((q) => ({ ...q, used: res.quota.used, limit: res.quota.limit }));
-        onNotify(`Ticket #${ticketId} scored ${res.evaluation.overallScore}/100`);
+        if (res.evaluation) {
+          onNotify(
+            `Ticket #${ticketId} scored ${res.evaluation.overallScore}/100${res.cached ? ' (cached)' : ''}`,
+          );
+        }
       } else {
         const isPii = mode !== 'demo-clean';
         const res = await api.simulateTicket({
           ticketId,
-          subject: ticketSubject || `Ticket #${ticketId}`,
-          assigneeName: 'Noa Tal',
+          assigneeId: 'agent_demo_1',
+          lastCommentId: `cmt_${Date.now()}`,
           transcriptText: isPii
             ? 'Customer: Hi, I was billed twice today. Here is a screenshot of my Visa credit card 4532-1190-8821-4242 and receipt.\nAgent: Hi there! Thanks for reaching out. I located the duplicate charge on invoice #8821 and issued a full refund back to your card (3-5 business days). Please avoid sending full card photos for your security.'
             : 'Customer: Can I add 3 more team members to my Starter workspace?\nAgent: Happy to help! Yes, all plans include unlimited seats. Go to Settings > Team > Invite Members, and your new teammates will get instant access. Let me know if you need anything else.',
@@ -94,11 +98,13 @@ export function TicketSidebar({
         setEvaluation(res.evaluation);
         setFindings(res.piiFindings);
         setQuota((q) => ({ ...q, used: res.quota.used, limit: res.quota.limit }));
-        onNotify(
-          res.evaluation.piiDetected
-            ? `PII alert flagged on #${ticketId} (${res.evaluation.piiSeverity})`
-            : `Ticket #${ticketId} passed QA (${res.evaluation.overallScore}/100)`,
-        );
+        if (res.evaluation) {
+          onNotify(
+            res.evaluation.piiDetected
+              ? `PII alert flagged on #${ticketId} (${res.evaluation.piiSeverity})`
+              : `Ticket #${ticketId} passed QA (${res.evaluation.overallScore}/100)`,
+          );
+        }
       }
     } catch (err) {
       setError((err as Error).message);
@@ -114,7 +120,7 @@ export function TicketSidebar({
       const res = await api.redactFinding(findingId);
       setFindings((prev) => prev.map((f) => (f.id === findingId ? res.finding : f)));
       setConfirmingId(null);
-      onNotify(`Attachment "${res.finding.attachmentFilename}" redacted`);
+      onNotify(`Attachment #${res.finding.attachmentId} redacted`);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -200,7 +206,7 @@ export function TicketSidebar({
                 }}
               >
                 <strong style={{ fontSize: 12.5, wordBreak: 'break-all' }}>
-                  {finding.attachmentFilename}
+                  Attachment #{finding.attachmentId}
                 </strong>
                 <span className="tag tag-danger mono">
                   {Math.round(finding.maxProbability * 100)}%
@@ -272,7 +278,7 @@ export function TicketSidebar({
           </div>
           {redactedFindings.map((f) => (
             <div key={f.id} style={{ fontSize: 12, color: 'var(--rc-ink-secondary)', marginTop: 4 }}>
-              <span className="mono">{f.attachmentFilename}</span> scrubbed by{' '}
+              <span className="mono">Attachment #{f.attachmentId}</span> scrubbed by{' '}
               {f.redactedBy || 'Agent'}
             </div>
           ))}

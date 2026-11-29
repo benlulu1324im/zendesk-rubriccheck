@@ -10,8 +10,14 @@ import {
 import { z } from 'zod';
 import type { AppConfig } from './config.js';
 import type { Repository, TenantRecord } from './db/repository.js';
+import { createRateLimiter } from './middleware/rateLimit.js';
 import { EvaluationOrchestrator, QuotaExceededError } from './services/evaluationOrchestrator.js';
-import { GeminiDecisionEngine, type InMemoryAttachment } from './services/geminiDecision.js';
+import {
+  FallbackCapExceededError,
+  GeminiDecisionEngine,
+  type FallbackAlertDispatcher,
+  type InMemoryAttachment,
+} from './services/geminiDecision.js';
 import { PaddleBillingService } from './services/paddleBilling.js';
 import { ZafAuthService } from './services/zafAuth.js';
 import { ZendeskClient } from './services/zendeskClient.js';
@@ -37,12 +43,16 @@ export interface AppDependencies {
   zendesk?: ZendeskClient;
   zafAuth?: ZafAuthService;
   billing?: PaddleBillingService;
+  fallbackAlertDispatcher?: FallbackAlertDispatcher;
 }
 
 const SimulateRequestSchema = z.object({
   ticketId: z.string().min(1).max(32),
-  subject: z.string().min(1).max(160),
-  assigneeName: z.string().min(1).max(80).default('Maya Cohen'),
+  assigneeId: z.string().min(1).max(64).default('agent_sim_1'),
+  brandId: z.string().max(32).optional(),
+  groupId: z.string().max(32).optional(),
+  lastCommentId: z.string().min(1).max(64).default('sim_cmt_1'),
+  tags: z.array(z.string().max(64)).max(50).default([]),
   transcriptText: z.string().min(5).max(50_000),
   rubricId: z.string().optional(),
   attachments: z
@@ -60,7 +70,9 @@ const SimulateRequestSchema = z.object({
 
 export function createApp(deps: AppDependencies) {
   const { config, repo } = deps;
-  const gemini = deps.gemini ?? new GeminiDecisionEngine(config);
+  const gemini =
+    deps.gemini ??
+    new GeminiDecisionEngine(config, fetch, repo, deps.fallbackAlertDispatcher);
   const zendesk = deps.zendesk ?? new ZendeskClient(config, repo);
   const zafAuth = deps.zafAuth ?? new ZafAuthService(config);
   const billing = deps.billing ?? new PaddleBillingService(config, repo);
@@ -77,14 +89,55 @@ export function createApp(deps: AppDependencies) {
     }),
   );
 
+  // Per-IP & per-tenant rate limiter on /api/*
+  app.use(
+    '/api/*',
+    createRateLimiter({
+      windowMs: 60_000,
+      maxRequests: config.rateLimitApiPerMin,
+      keyPrefix: 'api',
+      extractScopeKey: (c) => {
+        const authHeader = c.req.header('authorization') ?? '';
+        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        if (!token) return null;
+        try {
+          const claims = verifyHs256Jwt<SessionClaims>(token, config.sessionSecret);
+          return claims.tenantId || null;
+        } catch {
+          return null;
+        }
+      },
+    }),
+  );
+
+  // Per-IP & per-subdomain rate limiter on /webhooks/* (prevents webhook storms & retry loops)
+  app.use(
+    '/webhooks/*',
+    createRateLimiter({
+      windowMs: 60_000,
+      maxRequests: config.rateLimitWebhookPerMin,
+      keyPrefix: 'webhook',
+      extractScopeKey: (c) => {
+        const sub = (c.req.query('subdomain') ?? '').trim().toLowerCase();
+        return sub || (c.req.path.includes('paddle') ? 'paddle' : null);
+      },
+    }),
+  );
+
   // Healthcheck (Cloud Run readiness/liveness)
   app.get('/health', (c) =>
     c.json({
       status: 'ok',
       service: 'rubriccheck-qa',
+      vendor: 'Lu Flow',
+      supportEmail: config.alertEmail,
       model: config.geminiDecisionModel,
+      fallbackModel: config.geminiFallbackModel,
+      maxDailyFallbackCalls: config.maxDailyFallbackCalls,
       paddleEnv: config.paddleEnv,
       dbDriver: config.dbDriver,
+      firestoreDatabaseId: config.dbDriver === 'firestore' ? config.firestoreDatabaseId : null,
+      devMode: config.zendeskDevMode,
       timestamp: new Date().toISOString(),
     }),
   );
@@ -146,7 +199,7 @@ export function createApp(deps: AppDependencies) {
   app.post('/zaf/sidebar', (c) => handleZafSignedEntry(c, 'sidebar'));
   app.post('/zaf/dashboard', (c) => handleZafSignedEntry(c, 'dashboard'));
 
-  // Dev/Preview session bootstrap (strictly disabled in production unless ZENDESK_DEV_MODE=true)
+  // Dev/Preview session bootstrap (strictly blocked with 403 unless ZENDESK_DEV_MODE=true)
   app.post('/api/session/dev', async (c) => {
     if (!config.zendeskDevMode) {
       return c.json({ error: 'Dev session endpoint disabled in production' }, 403);
@@ -162,7 +215,7 @@ export function createApp(deps: AppDependencies) {
         tenantId: tenant.id,
         subdomain: tenant.zendeskSubdomain,
         userId: 'dev_admin_1',
-        userName: body.userName || 'Dana Levi (QA Lead)',
+        userName: body.userName || 'QA Lead',
       },
       config.sessionSecret,
       60 * 60 * 12,
@@ -222,7 +275,7 @@ export function createApp(deps: AppDependencies) {
 
       return c.html(
         `<!doctype html><html><body style="font-family:system-ui;padding:32px;max-width:480px;margin:auto">
-          <h2>RubricCheck QA Connected</h2>
+          <h2>RubricCheck QA by Lu Flow — Connected</h2>
           <p>Subdomain <strong>${verifiedState.subdomain}.zendesk.com</strong> authorized (${webhookNote}).</p>
           <p>You can close this window and return to Zendesk.</p>
           <script>if (window.opener) { window.opener.postMessage({ type: 'rubriccheck_oauth_done' }, '*'); }</script>
@@ -251,7 +304,7 @@ export function createApp(deps: AppDependencies) {
     const header = [
       'evaluated_at',
       'ticket_id',
-      'assignee',
+      'assignee_id',
       'rubric',
       'score',
       'passed',
@@ -264,7 +317,7 @@ export function createApp(deps: AppDependencies) {
       [
         r.evaluatedAt,
         r.ticketId,
-        `"${r.assigneeName.replace(/"/g, '""')}"`,
+        r.assigneeId,
         `"${r.rubricName.replace(/"/g, '""')}"`,
         r.overallScore,
         r.passed ? 'PASS' : 'REVIEW',
@@ -283,7 +336,7 @@ export function createApp(deps: AppDependencies) {
     });
   });
 
-  // Rubrics CRUD
+  // Rubrics CRUD (including Scale Multi-Brand / Group Routing gate)
   app.get('/api/rubrics/templates', (c) => c.json({ templates: RUBRIC_TEMPLATES }));
 
   app.get('/api/rubrics', async (c) => {
@@ -316,6 +369,15 @@ export function createApp(deps: AppDependencies) {
         403,
       );
     }
+    if (
+      !limits.multiBrand &&
+      (parsed.data.brandIds.length > 0 || parsed.data.groupIds.length > 0)
+    ) {
+      return c.json(
+        { error: 'Multi-Brand and Group rubric routing requires the Scale plan.' },
+        403,
+      );
+    }
     const created = await repo.createRubric(auth.tenant.id, parsed.data);
     return c.json({ rubric: created }, 201);
   });
@@ -331,6 +393,15 @@ export function createApp(deps: AppDependencies) {
     if (parsed.data.criteria.length > limits.maxCriteriaPerRubric) {
       return c.json(
         { error: `Maximum ${limits.maxCriteriaPerRubric} criteria allowed on ${limits.name} plan.` },
+        403,
+      );
+    }
+    if (
+      !limits.multiBrand &&
+      (parsed.data.brandIds.length > 0 || parsed.data.groupIds.length > 0)
+    ) {
+      return c.json(
+        { error: 'Multi-Brand and Group rubric routing requires the Scale plan.' },
         403,
       );
     }
@@ -375,11 +446,10 @@ export function createApp(deps: AppDependencies) {
 
     try {
       if (auth.tenant.oauthConnected) {
-        const outcome = await orchestrator.evaluateLiveZendeskTicket(
-          auth.tenant,
-          ticketId,
-          body.rubricId,
-        );
+        const outcome = await orchestrator.evaluateLiveZendeskTicket(auth.tenant, ticketId, {
+          rubricId: body.rubricId,
+          triggerSource: 'manual',
+        });
         return c.json(outcome);
       }
       return c.json(
@@ -392,6 +462,9 @@ export function createApp(deps: AppDependencies) {
     } catch (err) {
       if (err instanceof QuotaExceededError) {
         return c.json({ error: err.message, code: 'QUOTA_EXCEEDED' }, 402);
+      }
+      if (err instanceof FallbackCapExceededError) {
+        return c.json({ error: err.message, code: 'FALLBACK_CAP_EXCEEDED' }, 503);
       }
       return c.json({ error: (err as Error).message }, 500);
     }
@@ -410,7 +483,7 @@ export function createApp(deps: AppDependencies) {
       attachmentId: a.attachmentId,
       commentId: a.commentId,
       filename: a.filename,
-      contentUrl: `https://${auth.tenant.zendeskSubdomain}.zendesk.com/attachments/token/sim/?name=${encodeURIComponent(a.filename)}`,
+      contentUrl: '',
       mimeType: a.mimeType,
       bytes: a.base64Data ? Buffer.from(a.base64Data, 'base64') : Buffer.from('simulated-media'),
     }));
@@ -418,23 +491,31 @@ export function createApp(deps: AppDependencies) {
     try {
       const outcome = await orchestrator.evaluateBundle(auth.tenant, {
         ticketId: parsed.data.ticketId,
-        subject: parsed.data.subject,
-        assigneeName: parsed.data.assigneeName,
+        assigneeId: parsed.data.assigneeId,
+        brandId: parsed.data.brandId ?? null,
+        groupId: parsed.data.groupId ?? null,
+        lastCommentId: parsed.data.lastCommentId,
+        attachmentIds: parsed.data.attachments.map((a) => a.attachmentId),
+        tags: parsed.data.tags,
         transcriptText: parsed.data.transcriptText,
         attachments,
         rubricId: parsed.data.rubricId,
         writeBackToZendesk: false,
+        triggerSource: 'simulate',
       });
       return c.json(outcome);
     } catch (err) {
       if (err instanceof QuotaExceededError) {
         return c.json({ error: err.message, code: 'QUOTA_EXCEEDED' }, 402);
       }
+      if (err instanceof FallbackCapExceededError) {
+        return c.json({ error: err.message, code: 'FALLBACK_CAP_EXCEEDED' }, 503);
+      }
       return c.json({ error: (err as Error).message }, 500);
     }
   });
 
-  // One-click PII Attachment Redaction
+  // One-click PII Attachment Redaction (resolves fresh content_url transiently in RAM from Zendesk)
   app.post('/api/pii/:findingId/redact', async (c) => {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
@@ -444,18 +525,24 @@ export function createApp(deps: AppDependencies) {
       return c.json({ finding, alreadyRedacted: true });
     }
 
-    if (auth.tenant.oauthConnected && finding.attachmentUrl && finding.commentId !== '0') {
+    if (auth.tenant.oauthConnected && finding.commentId !== '0') {
       try {
+        const freshUrl = await zendesk.resolveAttachmentUrl(
+          auth.tenant,
+          finding.ticketId,
+          finding.commentId,
+          finding.attachmentId,
+        );
         await zendesk.redactAttachment(
           auth.tenant,
           finding.ticketId,
           finding.commentId,
-          finding.attachmentUrl,
+          freshUrl,
         );
         const defRubric = await repo.getDefaultRubric(auth.tenant.id);
         await zendesk.applyTicketTagsAndNote(auth.tenant, finding.ticketId, {
           additionalTags: [defRubric.autoTagConfig.redactedTag],
-          internalNote: `[RubricCheck PII Guardrail] Attachment "${finding.attachmentFilename}" was permanently redacted by ${auth.claims.userName}.`,
+          internalNote: `[RubricCheck PII Guardrail] Attachment #${finding.attachmentId} was permanently redacted by ${auth.claims.userName}.`,
         });
       } catch (err) {
         return c.json({ error: `Zendesk redaction failed: ${(err as Error).message}` }, 502);
@@ -502,11 +589,16 @@ export function createApp(deps: AppDependencies) {
     }
   });
 
-  // Deduplicate rapid Zendesk event bursts per (tenantId:ticketId) and guard against self-note loops
-  const recentTicketScans = new Map<string, { at: number; attachmentCount: number }>();
-  const inflightTicketScans = new Map<string, Promise<{ attachmentCount: number } | null>>();
+  // Deduplicate rapid concurrent Zendesk event bursts per (tenantId:ticketId)
+  const inflightTicketScans = new Map<string, Promise<unknown>>();
 
-  // Zendesk Event Webhook Receiver (verifies HMAC-SHA256 signature & evaluates within Cloud Run request lifecycle)
+  /**
+   * Zendesk Event Webhook Receiver:
+   * - Real-time PII scan immediately on `attachment_linked_to_comment` (and comments with attachments).
+   * - Full automated QA rubric scan on `status_changed` to `solved` or `closed`.
+   * - Skips plain mid-thread text replies (`comment_added` without attachments) to protect tenant quota.
+   * - Guards against self-posted `[RubricCheck PII Guardrail]` internal notes and uses exact SHA-256 fingerprint cache.
+   */
   app.post('/webhooks/zendesk', async (c) => {
     const rawBody = await c.req.text();
     const subdomain = (c.req.query('subdomain') ?? '').trim().toLowerCase();
@@ -535,12 +627,12 @@ export function createApp(deps: AppDependencies) {
         id?: string | number;
         ticket_id?: string | number;
         status?: string;
-        comment?: { body?: string; is_public?: boolean; public?: boolean };
+        comment?: { body?: string; attachments?: unknown[] };
       };
       event?: {
         attachment_id?: string | number;
         current?: string;
-        comment?: { body?: string; is_public?: boolean; public?: boolean };
+        comment?: { body?: string; attachments?: unknown[] };
       };
     };
 
@@ -572,63 +664,62 @@ export function createApp(deps: AppDependencies) {
     }
 
     const isAttachmentEvent = payload.type === 'zen:event-type:ticket.attachment_linked_to_comment';
-    const shouldEvaluate =
-      isAttachmentEvent ||
-      payload.type === 'zen:event-type:ticket.comment_added' ||
-      (payload.type === 'zen:event-type:ticket.status_changed' &&
-        (payload.event?.current === 'solved' ||
-          payload.event?.current === 'closed' ||
-          payload.detail?.status === 'solved' ||
-          payload.detail?.status === 'closed'));
+    const commentAttachments =
+      payload.event?.comment?.attachments ?? payload.detail?.comment?.attachments ?? [];
+    const isCommentWithAttachment =
+      payload.type === 'zen:event-type:ticket.comment_added' &&
+      Array.isArray(commentAttachments) &&
+      commentAttachments.length > 0;
+    const isSolvedOrClosed =
+      payload.type === 'zen:event-type:ticket.status_changed' &&
+      (payload.event?.current === 'solved' ||
+        payload.event?.current === 'closed' ||
+        payload.detail?.status === 'solved' ||
+        payload.detail?.status === 'closed');
 
-    if (shouldEvaluate && tenant.oauthConnected) {
-      const scanKey = `${tenant.id}:${ticketId}`;
-      const existingInflight = inflightTicketScans.get(scanKey);
-      if (existingInflight && !isAttachmentEvent) {
-        return c.json({ ok: true, deduplicated: true });
-      }
-      const recent = recentTicketScans.get(scanKey);
-      if (recent && Date.now() - recent.at < 8_000) {
-        // Allow attachment_linked_to_comment through if the earlier comment_added scan saw 0 attachments
-        if (!isAttachmentEvent || recent.attachmentCount > 0) {
-          return c.json({ ok: true, deduplicated: true });
-        }
-      }
+    const shouldEvaluate = isAttachmentEvent || isCommentWithAttachment || isSolvedOrClosed;
 
-      const evalPromise = orchestrator
-        .evaluateLiveZendeskTicket(tenant, ticketId)
-        .then((outcome) => {
-          recentTicketScans.set(scanKey, {
-            at: Date.now(),
-            attachmentCount: outcome.evaluation.attachmentCount,
-          });
-          return { attachmentCount: outcome.evaluation.attachmentCount };
-        })
-        .catch((err) => {
-          console.error(`[webhook] Evaluation failed for ${subdomain}#${ticketId}:`, err);
-          return null;
-        })
-        .finally(() => {
-          if (inflightTicketScans.get(scanKey) === evalPromise) {
-            inflightTicketScans.delete(scanKey);
-          }
-        });
-      inflightTicketScans.set(scanKey, evalPromise);
-
-      // Await within Zendesk's webhook SLA so Cloud Run keeps CPU active until Gemini + writeback finish
-      const finished = await Promise.race([
-        evalPromise.then((res) => ({ completed: res !== null })),
-        new Promise<{ completed: boolean }>((resolve) =>
-          setTimeout(() => resolve({ completed: false }), 7_500),
-        ),
-      ]);
-      return c.json({ ok: true, queued: true, completed: finished.completed });
+    if (!shouldEvaluate) {
+      return c.json({ ok: true, queued: false, reason: 'awaiting_solved_or_attachment' });
     }
 
-    return c.json({ ok: true, queued: false });
+    if (!tenant.oauthConnected) {
+      return c.json({ ok: true, queued: false, reason: 'oauth_not_connected' });
+    }
+
+    const scanKey = `${tenant.id}:${ticketId}`;
+    if (inflightTicketScans.has(scanKey) && !isAttachmentEvent) {
+      return c.json({ ok: true, deduplicated: true });
+    }
+
+    const evalPromise = orchestrator
+      .evaluateLiveZendeskTicket(tenant, ticketId, { triggerSource: 'webhook' })
+      .catch((err) => {
+        console.error(`[webhook] Evaluation failed for ${subdomain}#${ticketId}:`, err);
+        return null;
+      })
+      .finally(() => {
+        if (inflightTicketScans.get(scanKey) === evalPromise) {
+          inflightTicketScans.delete(scanKey);
+        }
+      });
+    inflightTicketScans.set(scanKey, evalPromise);
+
+    // Await within Zendesk's webhook SLA so Cloud Run keeps CPU active until Gemini + writeback finish
+    const finished = await Promise.race([
+      evalPromise.then((res) => ({
+        completed: res !== null,
+        cached: Boolean(res?.cached),
+        skipped: Boolean(res?.skipped),
+      })),
+      new Promise<{ completed: boolean; cached: boolean; skipped: boolean }>((resolve) =>
+        setTimeout(() => resolve({ completed: false, cached: false, skipped: false }), 7_500),
+      ),
+    ]);
+    return c.json({ ok: true, queued: true, ...finished });
   });
 
-  // Paddle Billing Webhook Receiver (Sandbox in dev, Live only after Phase 4 approval)
+  // Paddle Billing Webhook Receiver (Sandbox in dev, Live only after explicit approval)
   app.post('/webhooks/paddle', async (c) => {
     const rawBody = await c.req.text();
     const result = await billing.handleWebhook(rawBody, c.req.header('paddle-signature'));
@@ -645,9 +736,10 @@ export function createApp(deps: AppDependencies) {
       const reqPath = c.req.path === '/' ? '/index.html' : c.req.path;
       const safePath = path.normalize(reqPath).replace(/^(\.\.[/\\])+/, '');
       const fullPath = path.join(frontendDist, safePath);
-      const filePath = fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()
-        ? fullPath
-        : path.join(frontendDist, 'index.html');
+      const filePath =
+        fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()
+          ? fullPath
+          : path.join(frontendDist, 'index.html');
       const ext = path.extname(filePath).toLowerCase();
       const mimeMap: Record<string, string> = {
         '.html': 'text/html; charset=utf-8',

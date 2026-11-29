@@ -5,6 +5,9 @@ export const DEFAULT_SAAS_RUBRIC: RubricInput = {
   description:
     'Balanced SMB support rubric covering empathy, accuracy, resolution, identity safety, and screenshot/PDF PII protection.',
   isDefault: true,
+  brandIds: [],
+  groupIds: [],
+  excludeTags: [],
   passScoreThreshold: 75,
   criteria: [
     {
@@ -109,6 +112,9 @@ export const ECOMMERCE_RUBRIC_TEMPLATE: RubricInput = {
   description:
     'Evaluates damage-photo verification, refund/replacement accuracy, and customer payment-card screenshot protection.',
   isDefault: false,
+  brandIds: [],
+  groupIds: [],
+  excludeTags: [],
   passScoreThreshold: 75,
   criteria: [
     {
@@ -163,6 +169,9 @@ export const FINTECH_COMPLIANCE_TEMPLATE: RubricInput = {
   description:
     'Strict compliance scorecard enforcing identity verification, accurate regulatory guidance, and aggressive ID/card redaction.',
   isDefault: false,
+  brandIds: [],
+  groupIds: [],
+  excludeTags: [],
   passScoreThreshold: 80,
   criteria: [
     {

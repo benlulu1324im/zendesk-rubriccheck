@@ -7,6 +7,7 @@ import {
   type RubricInput,
 } from '@rubriccheck/shared';
 import type { AppConfig } from '../config.js';
+import type { Repository } from '../db/repository.js';
 
 export interface InMemoryAttachment {
   attachmentId: string;
@@ -22,6 +23,34 @@ export interface DecisionExecutionResult {
   modelUsed: string;
   inputTokens: number;
   latencyMs: number;
+  usedFallback?: boolean;
+}
+
+export interface FallbackAlertPayload {
+  event: 'FALLBACK_TRIGGERED';
+  alertRecipient: string;
+  primaryModel: string;
+  fallbackModel: string;
+  errorCode: string;
+  errorMessage: string;
+  estimatedCostUsd: number;
+  dailyFallbackCount: number;
+  dailyFallbackCap: number;
+  timestamp: string;
+}
+
+export type FallbackAlertDispatcher = (payload: FallbackAlertPayload) => Promise<void>;
+
+export class FallbackCapExceededError extends Error {
+  constructor(
+    public readonly count: number,
+    public readonly limit: number,
+  ) {
+    super(
+      `Daily emergency fallback limit reached (${count}/${limit}). Aborting fallback call to protect API budget.`,
+    );
+    this.name = 'FallbackCapExceededError';
+  }
 }
 
 type ContentBlock =
@@ -30,11 +59,18 @@ type ContentBlock =
   | { type: 'document'; data: string; mime_type: 'application/pdf' };
 
 const DECISIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/decisions';
+export const MAX_TRANSCRIPT_CHARS = 35_000;
+const ALERT_THROTTLE_WINDOW_MS = 60 * 60 * 1000; // Max 1 alert per hour
 
 export class GeminiDecisionEngine {
+  private readonly fallbackCountsMem = new Map<string, number>();
+  private lastAlertSentMemMs = 0;
+
   constructor(
     private readonly config: AppConfig,
     private readonly fetchImpl: typeof fetch = fetch,
+    private readonly repo?: Repository,
+    private readonly alertDispatcher?: FallbackAlertDispatcher,
   ) {}
 
   buildInputBlocks(
@@ -45,7 +81,7 @@ export class GeminiDecisionEngine {
     const blocks: ContentBlock[] = [
       {
         type: 'text',
-        text: transcriptText.slice(0, 120_000),
+        text: transcriptText.slice(0, MAX_TRANSCRIPT_CHARS),
       },
     ];
 
@@ -77,14 +113,99 @@ export class GeminiDecisionEngine {
     return blocks;
   }
 
+  private extractErrorCode(err: unknown): string {
+    const msg = err instanceof Error ? err.message : String(err);
+    const statusMatch = msg.match(/\((\d{3})\)/);
+    if (statusMatch) return `HTTP_${statusMatch[1]}`;
+    if (err instanceof Error && err.name) return err.name;
+    return 'UNKNOWN_ERROR';
+  }
+
+  private async consumeDailyFallbackQuota(): Promise<{
+    allowed: boolean;
+    count: number;
+    limit: number;
+  }> {
+    const dateKey = new Date().toISOString().slice(0, 10);
+    const limit = this.config.maxDailyFallbackCalls;
+    if (this.repo) {
+      return this.repo.tryConsumeDailyFallback(dateKey, limit);
+    }
+    const cur = this.fallbackCountsMem.get(dateKey) ?? 0;
+    if (cur >= limit) {
+      return { allowed: false, count: cur, limit };
+    }
+    const next = cur + 1;
+    this.fallbackCountsMem.set(dateKey, next);
+    return { allowed: true, count: next, limit };
+  }
+
+  private async acquireAlertWindow(): Promise<boolean> {
+    const nowMs = Date.now();
+    if (this.repo) {
+      return this.repo.tryAcquireFallbackAlertWindow(nowMs, ALERT_THROTTLE_WINDOW_MS);
+    }
+    if (this.lastAlertSentMemMs > 0 && nowMs - this.lastAlertSentMemMs < ALERT_THROTTLE_WINDOW_MS) {
+      return false;
+    }
+    this.lastAlertSentMemMs = nowMs;
+    return true;
+  }
+
+  private async notifyFallbackTriggered(payload: FallbackAlertPayload): Promise<void> {
+    // Always emit structured Cloud Logging JSON record
+    console.error(
+      JSON.stringify({
+        severity: 'WARNING',
+        ...payload,
+      }),
+    );
+
+    const shouldNotify = await this.acquireAlertWindow().catch(() => false);
+    if (!shouldNotify) return;
+
+    try {
+      if (this.alertDispatcher) {
+        await this.alertDispatcher(payload);
+      } else if (this.config.alertWebhookUrl) {
+        await this.fetchImpl(this.config.alertWebhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            to: payload.alertRecipient,
+            subject: `[RubricCheck QA] Emergency Gemini Fallback Triggered (${payload.errorCode})`,
+            text: `Primary model ${payload.primaryModel} failed (${payload.errorCode}). Fallback ${payload.fallbackModel} used (${payload.dailyFallbackCount}/${payload.dailyFallbackCap} daily calls). Estimated call cost: $${payload.estimatedCostUsd.toFixed(5)}.`,
+            payload,
+          }),
+          signal: AbortSignal.timeout(5_000),
+        });
+      }
+      console.error(
+        JSON.stringify({
+          severity: 'ALERT',
+          event: 'FALLBACK_ALERT_DISPATCHED',
+          to: payload.alertRecipient,
+          throttleWindowMinutes: 60,
+          dailyFallbackCount: payload.dailyFallbackCount,
+          dailyFallbackCap: payload.dailyFallbackCap,
+          errorCode: payload.errorCode,
+          timestamp: payload.timestamp,
+        }),
+      );
+    } catch (notifyErr) {
+      console.error('[fallback-alert] Failed to dispatch alert:', (notifyErr as Error).message);
+    }
+  }
+
   async evaluate(
     rubric: RubricInput,
     transcriptText: string,
     attachments: InMemoryAttachment[],
   ): Promise<DecisionExecutionResult> {
+    const truncatedTranscript = transcriptText.slice(0, MAX_TRANSCRIPT_CHARS);
     const questions = buildDecisionQuestions(rubric);
     const inputBlocks = this.buildInputBlocks(
-      transcriptText,
+      truncatedTranscript,
       attachments,
       rubric.piiConfig.imageResolution,
     );
@@ -93,7 +214,7 @@ export class GeminiDecisionEngine {
       if (this.config.nodeEnv === 'production') {
         throw new Error('GEMINI_API_KEY is required in production (Paid Tier required for zero-training)');
       }
-      return this.runLocalSimulation(questions, transcriptText, attachments);
+      return this.runLocalSimulation(questions, truncatedTranscript, attachments);
     }
 
     const start = Date.now();
@@ -101,24 +222,74 @@ export class GeminiDecisionEngine {
       const res = await this.callDecisionsApi(inputBlocks, questions);
       const latencyMs = Date.now() - start;
       const inputTokens =
-        res.usage?.input_tokens ?? res.usage?.total_input_tokens ?? Math.ceil(transcriptText.length / 4);
+        res.usage?.input_tokens ??
+        res.usage?.total_input_tokens ??
+        Math.ceil(truncatedTranscript.length / 4);
       return {
         response: res,
         modelUsed: this.config.geminiDecisionModel,
         inputTokens,
         latencyMs,
+        usedFallback: false,
       };
     } catch (err) {
       if (!this.config.geminiAllowFallback) {
         throw err;
       }
-      // Graceful fallback to gemini-3.5-flash-lite with store:false if v1beta/decisions fails transiently
-      const fallbackRes = await this.callFallbackStructuredModel(transcriptText, attachments, questions);
+
+      const errorCode = this.extractErrorCode(err);
+      const errorMessage = err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300);
+
+      // Enforce daily emergency fallback ceiling to prevent runaway API spend during prolonged outages
+      const daily = await this.consumeDailyFallbackQuota();
+      if (!daily.allowed) {
+        console.error(
+          JSON.stringify({
+            severity: 'CRITICAL',
+            event: 'FALLBACK_DAILY_CAP_EXCEEDED',
+            alertRecipient: this.config.alertEmail,
+            primaryModel: this.config.geminiDecisionModel,
+            fallbackModel: this.config.geminiFallbackModel,
+            errorCode,
+            dailyFallbackCount: daily.count,
+            dailyFallbackCap: daily.limit,
+            timestamp: new Date().toISOString(),
+          }),
+        );
+        throw new FallbackCapExceededError(daily.count, daily.limit);
+      }
+
+      // Emergency fallback to gemini-3.5-flash-lite with store:false
+      const fallbackRes = await this.callFallbackStructuredModel(
+        truncatedTranscript,
+        attachments,
+        questions,
+      );
+      const inputTokens = fallbackRes.usage?.input_tokens ?? Math.ceil(truncatedTranscript.length / 4);
+      const outputTokens = fallbackRes.usage?.output_tokens ?? 250;
+      const estimatedCostUsd = Number(
+        ((inputTokens * 0.25) / 1_000_000 + (outputTokens * 1.5) / 1_000_000).toFixed(6),
+      );
+
+      await this.notifyFallbackTriggered({
+        event: 'FALLBACK_TRIGGERED',
+        alertRecipient: this.config.alertEmail,
+        primaryModel: this.config.geminiDecisionModel,
+        fallbackModel: this.config.geminiFallbackModel,
+        errorCode,
+        errorMessage,
+        estimatedCostUsd,
+        dailyFallbackCount: daily.count,
+        dailyFallbackCap: daily.limit,
+        timestamp: new Date().toISOString(),
+      });
+
       return {
         response: fallbackRes,
         modelUsed: `${this.config.geminiFallbackModel} (fallback)`,
-        inputTokens: fallbackRes.usage?.input_tokens ?? Math.ceil(transcriptText.length / 4),
+        inputTokens,
         latencyMs: Date.now() - start,
+        usedFallback: true,
       };
     }
   }
@@ -162,7 +333,7 @@ export class GeminiDecisionEngine {
       'For type="score": {"type":"score","score":0..(levels-1),"confidence":0..1}.',
       'For type="choice": {"type":"choice","choice":"<key>","confidence":0..1}.',
       `Questions JSON:\n${JSON.stringify(questions)}`,
-      `\nTicket Context:\n${transcriptText.slice(0, 50_000)}`,
+      `\nTicket Context:\n${transcriptText.slice(0, MAX_TRANSCRIPT_CHARS)}`,
     ].join('\n');
 
     const content: Array<Record<string, unknown>> = [{ type: 'text', text: prompt }];
@@ -205,7 +376,7 @@ export class GeminiDecisionEngine {
     const data = (await res.json()) as {
       output_text?: string;
       steps?: Array<{ type: string; content?: Array<{ type: string; text?: string }> }>;
-      usage?: { input_tokens?: number };
+      usage?: { input_tokens?: number; output_tokens?: number };
     };
     const text =
       data.output_text ??
@@ -220,7 +391,10 @@ export class GeminiDecisionEngine {
     const parsed = JSON.parse(text);
     return DecisionApiResponseSchema.parse({
       answers: parsed.answers ?? parsed,
-      usage: { input_tokens: data.usage?.input_tokens ?? 0, output_tokens: 0 },
+      usage: {
+        input_tokens: data.usage?.input_tokens ?? 0,
+        output_tokens: data.usage?.output_tokens ?? 0,
+      },
     });
   }
 
@@ -295,6 +469,7 @@ export class GeminiDecisionEngine {
       modelUsed: `${this.config.geminiDecisionModel} (dev-sim)`,
       inputTokens: Math.max(450, Math.ceil(transcriptText.length / 4) + attachments.length * 1024),
       latencyMs: 185,
+      usedFallback: false,
     };
   }
 }
