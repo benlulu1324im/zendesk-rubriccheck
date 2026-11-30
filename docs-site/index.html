@@ -170,7 +170,7 @@
                   Rubric and PII scan
                 </span>
                 <span class="pipeline__step-desc">
-                  Gemini scores weighted criteria and inspects attachments in RAM in under 500ms.
+                  Our AI evaluation engine scores weighted criteria and scans attachments in memory in under 500ms.
                 </span>
               </button>
 
@@ -257,7 +257,7 @@
               >
                 <div class="flow-board">
                   <div class="flow-board__pane">
-                    <h3 class="flow-board__heading">Single calibrated Gemini pass (185ms)</h3>
+                    <h3 class="flow-board__heading">Automated QA and PII evaluation (185ms)</h3>
                     <div class="flow-visual-bar" aria-hidden="true">
                       <div class="flow-visual-bar__fill"></div>
                     </div>
@@ -473,22 +473,23 @@
             <div class="night-cell">
               <h3>IDs and scores only</h3>
               <p>
-                Firestore stores opaque ticket IDs, numeric assignee IDs, rubric scores, and
-                timestamps. Subjects, messages, agent names, and attachment URLs are never saved.
+                We persist only opaque ticket IDs, numeric assignee IDs, rubric scores, and
+                timestamps. Ticket subjects, messages, agent names, and attachment URLs are never
+                stored.
               </p>
             </div>
             <div class="night-cell">
-              <h3>RAM-only attachment inspection</h3>
+              <h3>Ephemeral in-memory inspection</h3>
               <p>
-                Screenshots and PDFs stream into memory for real-time PII detection and clear
-                immediately without touching disk or cloud storage.
+                Screenshots and PDFs stream into volatile memory for multimodal PII detection and
+                clear immediately without touching disk or cloud storage.
               </p>
             </div>
             <div class="night-cell">
-              <h3>Paid-tier Gemini API</h3>
+              <h3>Zero AI model training</h3>
               <p>
-                Evaluations run on Google's paid-tier Decisions API, where customer transcripts and
-                attachments are never used to train models.
+                Customer conversations, prompts, and attachments are processed in isolation and are
+                never used to train any AI or LLM model.
               </p>
             </div>
             <div class="night-cell">

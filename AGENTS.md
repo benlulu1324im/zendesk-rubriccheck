@@ -33,3 +33,7 @@ At the end of every significant phase, test run, deployment, or stop-for-approva
    - Developer brand: **Lu Flow**, primary domain: `https://luflow.dev`, verified support email: `support@luflow.dev`.
    - NEVER touch the existing Cloudflare Pages project `luflow` (Atlassian apps: `/`, `/readygate`, `/fieldguard`, `/linkguard`, `/security`, `/privacy`, `/terms`, `/support`), the `approveshield-docs` Pages project + `approveshield-docs-router` Worker (`/approveshield/`, `/monday-domain-verification.json`), or Cloudflare Email Routing (`support@luflow.dev`).
    - RubricCheck QA docs (Stage 2+) will deploy ONLY as a separate, isolated Cloudflare Pages project + surgical Worker routing strictly under `https://luflow.dev/rubriccheck/`.
+6. **Zero Internal Stack / Model Disclosure (Permanent Product Rule):**
+   - NEVER expose internal AI model names (`Gemini`, `Gemini API`, `gemini-decision-1`, `gemini-3.5-flash-lite`), internal endpoints, or backend infrastructure names (`Firestore`, `Cloud Run`) in customer-facing marketing, docs, Zendesk app UI, or Marketplace listing assets.
+   - Use clean B2B capability phrasing (`AI evaluation engine`, `automated QA scoring`, `multimodal PII detection`, `ephemeral in-memory processing`, `zero AI model training`).
+   - Sole legal exception: formal GDPR sub-processor disclosure in `privacy.html` naming `Google Cloud (Google LLC)` / `Google LLC` (isolated cloud hosting & zero-training AI processing) and `Paddle.com Market Limited` — still with zero model names or internal service names.

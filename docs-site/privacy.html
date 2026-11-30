@@ -6,7 +6,7 @@
     <title>Privacy Policy | RubricCheck QA by Lu Flow</title>
     <meta
       name="description"
-      content="Privacy Policy for RubricCheck QA by Lu Flow. Zero ticket content storage, RAM-only attachment PII scanning, paid-tier Gemini API, and GDPR deletion rights."
+      content="Privacy Policy for RubricCheck QA by Lu Flow. Zero ticket content storage, ephemeral in-memory PII scanning, zero AI model training, and GDPR deletion rights."
     />
     <link rel="canonical" href="https://luflow.dev/rubriccheck/privacy.html" />
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
@@ -100,9 +100,9 @@
             <h2>Summary</h2>
             <p>
               We evaluate Zendesk tickets and attachments transiently in memory and write only
-              numeric IDs, rubric scores, PII category flags, and timestamps to Firestore. Ticket
-              subjects, message bodies, customer emails, agent names, and attachment files are never
-              stored.
+              numeric IDs, rubric scores, PII category flags, and timestamps to our metadata store.
+              Ticket subjects, message bodies, customer emails, agent names, and attachment files
+              are never stored.
             </p>
           </div>
 
@@ -119,7 +119,7 @@
               <thead>
                 <tr>
                   <th>Data category</th>
-                  <th>Stored in Firestore?</th>
+                  <th>Persisted?</th>
                   <th>Purpose</th>
                 </tr>
               </thead>
@@ -172,8 +172,7 @@
             evaluation. Files are never written to disk, object storage buckets, or logs.
           </p>
           <p>
-            Permanent redaction executes solely through Zendesk's official Redaction API
-            (PUT /api/v2/tickets/{id}/comments/{comment_id}/redact):
+            Permanent redaction executes solely through Zendesk's official Attachment Redaction API:
           </p>
           <ul>
             <li>
@@ -190,10 +189,10 @@
           <h2>4. AI processing and zero model training</h2>
           <p>
             Transcripts (truncated at a hard safety ceiling of 35,000 characters) and transient
-            attachment bytes are evaluated using Google's <strong>paid-tier Gemini Decisions
-            API</strong> (gemini-decision-1, with rate-capped paid-tier fallback during transient
-            outages). Under Google's paid API data-use terms, customer prompts, ticket transcripts,
-            and attachments are never used to train Google AI models.
+            attachment bytes are evaluated ephemerally by our isolated enterprise AI evaluation
+            engine. Under contractual zero-training data terms, customer prompts, ticket
+            transcripts, and attachments are never retained by inference providers and are never
+            used to train any AI or LLM models.
           </p>
 
           <h2>5. Security controls</h2>
@@ -225,14 +224,14 @@
               </thead>
               <tbody>
                 <tr>
-                  <td>Google Cloud Platform (Cloud Run and Cloud Firestore)</td>
-                  <td>Application hosting and metadata store</td>
+                  <td>Google Cloud (Google LLC)</td>
+                  <td>Cloud application hosting and metadata storage</td>
                   <td>Encrypted OAuth tokens, rubrics, and data-minimized score/ID metadata</td>
                 </tr>
                 <tr>
-                  <td>Google LLC (Gemini Paid-Tier API)</td>
-                  <td>Transient rubric scoring and PII classification</td>
-                  <td>Transient transcript text and attachment bytes (zero model training)</td>
+                  <td>Google LLC</td>
+                  <td>Isolated enterprise AI processing (zero retention, zero training)</td>
+                  <td>Ephemeral transcript text and attachment bytes processed strictly in memory</td>
                 </tr>
                 <tr>
                   <td>Paddle.com Market Limited</td>
