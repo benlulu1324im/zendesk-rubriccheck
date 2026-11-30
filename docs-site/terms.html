@@ -3,17 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Terms of Service — RubricCheck QA by Lu Flow</title>
+    <title>Terms of Service | RubricCheck QA by Lu Flow</title>
     <meta
       name="description"
-      content="Terms of Service for RubricCheck QA by Lu Flow, covering Zendesk OAuth usage, Opt-in Auto-Redact responsibility, Paddle Merchant of Record billing, and refunds."
+      content="Terms of Service for RubricCheck QA by Lu Flow, covering Zendesk OAuth authorization, Paddle Merchant of Record billing, refunds, and Opt-in Auto-Redact."
     />
     <link rel="canonical" href="https://luflow.dev/rubriccheck/terms.html" />
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600&family=Inter:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
     <link rel="stylesheet" href="./styles.css" />
@@ -21,14 +21,14 @@
   <body>
     <a class="skip-link" href="#main">Skip to main content</a>
 
-    <header class="site-header">
+    <header class="site-header site-header--solid" data-site-header>
       <div class="container site-header__inner">
-        <div class="brand-lockup">
-          <a class="brand-lockup__home" href="./" aria-label="RubricCheck QA home">
-            <img class="brand-lockup__mark" src="./assets/favicon.svg" alt="" width="28" height="28" />
+        <div class="brand">
+          <a class="brand__home" href="./" aria-label="RubricCheck QA home">
+            <img class="brand__mark" src="./assets/favicon.svg" alt="" width="26" height="26" />
             <span>RubricCheck QA</span>
           </a>
-          <span class="brand-lockup__by">
+          <span class="brand__by">
             by <a href="https://luflow.dev/">Lu Flow</a>
           </span>
         </div>
@@ -40,8 +40,15 @@
           <a class="site-nav__link" href="./support.html">Support</a>
         </nav>
 
-        <div class="header-actions">
-          <a class="btn btn--primary btn--sm" href="./pricing.html">Start free</a>
+        <div class="header-cta">
+          <a
+            class="btn btn--ink btn--sm"
+            href="./pricing.html"
+            data-install-cta
+            data-live-label="Install on Zendesk"
+          >
+            View plans
+          </a>
         </div>
 
         <button
@@ -66,123 +73,125 @@
           <li><a class="mobile-drawer__link" href="./support.html">Support</a></li>
           <li><a class="mobile-drawer__link" href="https://luflow.dev/">Lu Flow</a></li>
         </ul>
-        <a class="btn btn--primary mobile-drawer__cta" href="./pricing.html">Start free</a>
+        <a
+          class="btn btn--ink mobile-drawer__cta"
+          href="./pricing.html"
+          data-install-cta
+          data-live-label="Install on Zendesk"
+        >
+          View plans
+        </a>
       </div>
     </header>
 
     <main id="main">
-      <section class="page-hero">
-        <div class="container container--prose">
-          <p class="page-hero__meta">EFFECTIVE DATE: NOVEMBER 2026 &middot; LU FLOW</p>
-          <h1 class="page-hero__title">Terms of Service</h1>
-          <p class="page-hero__lead">
-            These Terms govern your organization's installation and use of RubricCheck QA for
-            Zendesk Support, provided by Lu Flow.
-          </p>
-        </div>
-      </section>
+      <article class="doc-sheet">
+        <div class="container container--prose prose">
+          <div class="doc-head">
+            <h1 class="doc-head__title">Terms of Service</h1>
+            <p class="lead">
+              Terms governing installation and use of RubricCheck QA for Zendesk Support by Lu Flow.
+            </p>
+            <p class="doc-head__meta">Effective date: November 2026 &middot; Lu Flow</p>
+          </div>
 
-      <article class="prose">
-        <div class="container container--prose">
           <h2>1. Acceptance of terms</h2>
           <p>
-            By installing RubricCheck QA from the Zendesk Marketplace, connecting a Zendesk
+            By installing RubricCheck QA from the Zendesk Marketplace, authorizing a Zendesk
             subdomain via OAuth 2.0, or subscribing to a paid plan, you agree to these Terms of
             Service on behalf of your organization ("Customer") with <strong>Lu Flow</strong>
             ("Provider").
           </p>
 
-          <h2>2. Service description &amp; Zendesk authorization</h2>
+          <h2>2. Service description and Zendesk authorization</h2>
           <p>
-            RubricCheck QA provides automated quality assurance rubric scoring, Zendesk ticket
-            tagging, and RAM-only attachment PII detection/redaction inside Zendesk Support. You
-            represent that you are authorized to grant RubricCheck QA OAuth 2.0 access to your
-            Zendesk instance and configure solve-event webhooks.
+            RubricCheck QA provides automated rubric scoring, Zendesk ticket tagging, and RAM-only
+            attachment PII detection and redaction inside Zendesk Support. You represent that you
+            are authorized to grant RubricCheck QA OAuth 2.0 access to your Zendesk workspace and
+            register ticket-solved webhooks.
           </p>
 
           <h2>3. Billing, subscriptions, and Merchant of Record (Paddle)</h2>
           <p>
-            RubricCheck QA offers a permanent Free tier (up to 100 evaluated tickets per calendar
-            month) and optional paid subscriptions (Starter, Growth, and Scale) listed on our
+            RubricCheck QA includes a permanent Free tier (up to 100 evaluated tickets per calendar
+            month) and optional paid subscriptions (Starter, Growth, and Scale) published on our
             <a href="./pricing.html">Pricing page</a>.
           </p>
           <ul>
             <li>
               <strong>Merchant of Record:</strong> All paid orders and subscriptions are processed by
               <strong>Paddle.com Market Limited</strong> ("Paddle") as our Merchant of Record. Paddle
-              handles payment collection, invoicing, global sales tax/VAT calculation, and customer
-              billing support.
+              handles checkout processing, invoicing, global sales tax/VAT calculation, and billing
+              support.
             </li>
             <li>
-              <strong>Auto-renewal &amp; cancellation:</strong> Paid plans renew automatically on a
-              monthly or annual basis unless cancelled before the renewal date via the self-serve
-              Paddle Billing Portal inside the app. Upon cancellation, paid features remain active
-              through the end of the current paid billing cycle and then revert to the Free tier.
+              <strong>Auto-renewal and cancellation:</strong> Paid plans renew automatically on a
+              monthly or annual cycle unless cancelled before renewal through the self-serve Paddle
+              Billing Portal inside the app. Paid access remains active through the end of the
+              current cycle and then reverts to the Free tier.
             </li>
             <li>
-              <strong>Refunds:</strong> Initial paid subscriptions are eligible for a full refund
-              within 14 calendar days of purchase. Submit requests to
-              <a href="mailto:support@luflow.dev">support@luflow.dev</a> with your Zendesk subdomain
-              and Paddle invoice ID.
+              <strong>Refunds:</strong> Initial paid plan purchases qualify for a full refund within
+              14 calendar days. Email <a href="mailto:support@luflow.dev">support@luflow.dev</a>
+              with your Zendesk subdomain and Paddle invoice ID.
             </li>
             <li>
-              <strong>Hard quota caps:</strong> Monthly ticket quotas reset on the 1st of each UTC
-              month. We do not bill surprise overage fees; evaluations pause cleanly if your monthly
-              limit is reached until the next cycle or an upgrade.
+              <strong>Hard quota caps:</strong> Monthly quotas reset on the 1st of each UTC month.
+              There are no automatic overage charges; evaluations pause cleanly if your monthly limit
+              is reached until reset or upgrade.
             </li>
           </ul>
 
-          <div class="callout callout--danger">
-            <h2 class="callout__title">4. Irreversible PII redaction &amp; Opt-in Auto-Redact</h2>
+          <div class="note-rule note-rule--danger">
+            <h2>4. Irreversible PII redaction and Opt-in Auto-Redact</h2>
             <p>
-              Redacting a Zendesk attachment permanently deletes the attachment file from Zendesk
-              and cannot be undone. Opt-in Auto-Redact (Growth &amp; Scale) is strictly disabled by
-              default and only activates after an administrator explicitly confirms irreversible
-              deletion rules (&ge; 95% probability and confidence). Customer retains sole
-              responsibility for enabling Auto-Redact, reviewing flagged attachments, and validating
-              compliance with its internal data-retention obligations.
+              Redacting a Zendesk attachment permanently deletes the file from Zendesk and cannot be
+              undone. Opt-in Auto-Redact (Growth and Scale) is disabled by default and activates only
+              after an administrator confirms irreversible deletion rules (at least 95% probability
+              and confidence). Customer retains sole responsibility for enabling Auto-Redact,
+              reviewing flagged attachments, and complying with internal retention policies.
             </p>
           </div>
 
-          <h2>5. AI evaluation accuracy &amp; advisory nature</h2>
+          <h2>5. Advisory nature of automated evaluations</h2>
           <p>
-            RubricCheck QA uses automated AI classification to score rubrics and detect sensitive
-            information in attachments. Automated scores and PII alerts are provided as decision
-            support tools and do not constitute legal, PCI-DSS, HIPAA, or regulatory compliance
-            certification. False positives and false negatives are possible; Customer remains
-            responsible for final coaching decisions and regulatory compliance.
+            RubricCheck QA uses automated AI classification to score rubrics and flag exposed
+            attachments. Scores and alerts serve as decision support and do not constitute legal,
+            PCI-DSS, HIPAA, or regulatory compliance certification. False positives and false
+            negatives can occur; Customer remains responsible for coaching decisions and regulatory
+            compliance.
           </p>
 
           <h2>6. Acceptable use</h2>
           <p>Customer agrees not to:</p>
           <ul>
-            <li>Attempt to bypass monthly ticket quotas, rate limits, or tenant isolation controls.</li>
+            <li>Bypass monthly ticket quotas, rate limits, or tenant isolation controls.</li>
             <li>Reverse-engineer, resell, or redistribute the service without written authorization.</li>
-            <li>Submit intentionally malicious payloads or probe service infrastructure outside authorized APIs.</li>
+            <li>Submit intentionally malicious payloads or probe infrastructure outside authorized APIs.</li>
           </ul>
 
-          <h2>7. Privacy &amp; data handling</h2>
+          <h2>7. Privacy</h2>
           <p>
-            Our processing of Zendesk metadata and transient evaluation content is governed by our
-            <a href="./privacy.html">Privacy Policy</a>, which forms an integral part of these Terms.
+            Handling of Zendesk metadata and transient evaluation content is governed by our
+            <a href="./privacy.html">Privacy Policy</a>.
           </p>
 
-          <h2>8. Disclaimer &amp; limitation of liability</h2>
+          <h2>8. Disclaimer and limitation of liability</h2>
           <p>
-            RubricCheck QA is provided "as is" and "as available" without warranties of any kind,
-            whether express or implied, including merchantability, fitness for a particular purpose,
-            or uninterrupted availability. To the maximum extent permitted by law, Lu Flow shall not
-            be liable for any indirect, incidental, special, consequential, or punitive damages, or
-            for any loss of data resulting from irreversible Zendesk attachment redactions authorized
-            by Customer. Lu Flow's aggregate liability arising out of or relating to the service in
-            any 12-month period shall not exceed the total fees paid by Customer for RubricCheck QA
-            during the 12 months preceding the claim (or $100 USD for Free-tier accounts).
+            RubricCheck QA is provided "as is" and "as available" without express or implied
+            warranties, including merchantability, fitness for a particular purpose, or
+            uninterrupted availability. To the maximum extent permitted by law, Lu Flow is not
+            liable for indirect, incidental, special, consequential, or punitive damages, or for data
+            loss resulting from irreversible Zendesk attachment redactions authorized by Customer.
+            Lu Flow's aggregate liability over any 12-month period shall not exceed the fees paid by
+            Customer for RubricCheck QA during the preceding 12 months (or $100 USD for Free-tier
+            accounts).
           </p>
 
-          <h2>9. Termination &amp; contact</h2>
+          <h2>9. Termination and contact</h2>
           <p>
-            Either party may terminate use of the service at any time by uninstalling the Zendesk app
-            and cancelling any active subscription. For questions regarding these Terms, contact
+            Either party may terminate use at any time by uninstalling the Zendesk app and
+            cancelling any active subscription. For questions regarding these Terms, contact
             <a href="mailto:support@luflow.dev">support@luflow.dev</a>.
           </p>
         </div>
@@ -192,8 +201,7 @@
     <footer class="site-footer">
       <div class="container site-footer__inner">
         <div class="site-footer__brand">
-          <strong>RubricCheck QA by Lu Flow</strong>
-          <span>&copy; 2026 Lu Flow. Built for Zendesk Support.</span>
+          <strong>RubricCheck QA by Lu Flow</strong> &middot; &copy; 2026 Lu Flow
         </div>
         <nav class="site-footer__links" aria-label="Footer">
           <a href="./pricing.html">Pricing</a>

@@ -3,17 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>RubricCheck QA by Lu Flow — Automated Zendesk QA &amp; PII Guardrail</title>
+    <title>RubricCheck QA by Lu Flow | Automated Zendesk QA and PII Guardrail</title>
     <meta
       name="description"
-      content="Automated rubric QA scoring and RAM-only screenshot/PDF PII redaction built natively for Zendesk Support. Flat-rate pricing for unlimited agents."
+      content="Automated rubric QA scoring and RAM-only screenshot/PDF PII redaction inside Zendesk Support. Flat-rate pricing for unlimited agents."
     />
     <link rel="canonical" href="https://luflow.dev/rubriccheck/" />
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600&family=Inter:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
     <link rel="stylesheet" href="./styles.css" />
@@ -21,14 +21,14 @@
   <body>
     <a class="skip-link" href="#main">Skip to main content</a>
 
-    <header class="site-header">
+    <header class="site-header" data-site-header>
       <div class="container site-header__inner">
-        <div class="brand-lockup">
-          <a class="brand-lockup__home" href="./" aria-label="RubricCheck QA home">
-            <img class="brand-lockup__mark" src="./assets/favicon.svg" alt="" width="28" height="28" />
+        <div class="brand">
+          <a class="brand__home" href="./" aria-label="RubricCheck QA home">
+            <img class="brand__mark" src="./assets/favicon.svg" alt="" width="26" height="26" />
             <span>RubricCheck QA</span>
           </a>
-          <span class="brand-lockup__by">
+          <span class="brand__by">
             by <a href="https://luflow.dev/">Lu Flow</a>
           </span>
         </div>
@@ -40,8 +40,15 @@
           <a class="site-nav__link" href="./support.html">Support</a>
         </nav>
 
-        <div class="header-actions">
-          <a class="btn btn--primary btn--sm" href="./pricing.html">Start free</a>
+        <div class="header-cta">
+          <a
+            class="btn btn--ink btn--sm"
+            href="#pricing"
+            data-install-cta
+            data-live-label="Install on Zendesk"
+          >
+            Get RubricCheck QA
+          </a>
         </div>
 
         <button
@@ -66,58 +73,51 @@
           <li><a class="mobile-drawer__link" href="./support.html">Support</a></li>
           <li><a class="mobile-drawer__link" href="https://luflow.dev/">Lu Flow</a></li>
         </ul>
-        <a class="btn btn--primary mobile-drawer__cta" href="./pricing.html">Start free</a>
+        <a
+          class="btn btn--ink mobile-drawer__cta"
+          href="#pricing"
+          data-install-cta
+          data-live-label="Install on Zendesk"
+        >
+          Get RubricCheck QA
+        </a>
       </div>
     </header>
 
     <main id="main">
       <section class="hero">
         <div class="container">
-          <div class="hero__copy">
-            <div class="hero__context">
-              <span class="hero__context-dot" aria-hidden="true"></span>
-              Zendesk Support QA &amp; Attachment PII Guardrail
-            </div>
-            <h1 class="hero__title">
-              Automated QA scoring and attachment PII redaction for Zendesk.
-            </h1>
+          <div class="hero__head">
+            <h1 class="hero__title">Automated QA and PII redaction for Zendesk.</h1>
             <p class="hero__sub">
-              Score 100% of solved tickets against your weighted rubrics and catch exposed credit
-              cards, API keys, or IDs inside customer screenshots and PDFs — with flat-rate pricing
-              for unlimited agents.
+              Score every solved ticket against your rubrics and scrub exposed screenshots before
+              sensitive data lingers.
             </p>
-            <div class="hero__actions">
-              <a class="btn btn--primary" href="./pricing.html">View plans &amp; start free</a>
-              <a class="btn btn--secondary" href="./support.html">Setup guide</a>
+            <div class="hero__action">
+              <a
+                class="btn btn--brand"
+                href="#pricing"
+                data-install-cta
+                data-live-label="Install on Zendesk Marketplace"
+              >
+                View plans
+              </a>
             </div>
-            <p class="hero__meta">
-              Free tier up to 100 tickets/mo &middot; Unlimited Zendesk agents &middot; Zero ticket
-              content stored
-            </p>
           </div>
 
-          <div class="hero-stage">
-            <figure class="stage-frame" style="margin: 0;">
-              <figcaption class="stage-frame__bar">
-                <span>Zendesk Navigation Bar Dashboard</span>
-                <span class="stage-frame__tag">nav_bar &middot; Overview</span>
-              </figcaption>
+          <div class="hero-canvas">
+            <figure class="ui-shot">
               <img
                 src="./assets/dashboard-overview-light.webp"
-                alt="RubricCheck QA navigation bar dashboard showing average QA score, open PII exposure queue, and recent ticket evaluations"
+                alt="RubricCheck QA workspace overview inside Zendesk showing average QA score, PII exposure queue, and recent evaluations"
                 width="1280"
                 height="820"
               />
             </figure>
-
-            <figure class="stage-frame hero-stage__sidebar" style="margin: 0;">
-              <figcaption class="stage-frame__bar">
-                <span>Ticket Sidebar</span>
-                <span class="stage-frame__tag">ticket_sidebar</span>
-              </figcaption>
+            <figure class="ui-shot hero-canvas__side">
               <img
                 src="./assets/sidebar-pii-light.webp"
-                alt="RubricCheck QA ticket sidebar inside Zendesk showing 87/100 Pass score, credit card PII redaction alert, and expandable criteria"
+                alt="RubricCheck QA ticket sidebar showing 87/100 Pass score and credit card PII redaction prompt"
                 width="360"
                 height="760"
               />
@@ -126,53 +126,214 @@
         </div>
       </section>
 
-      <section class="section">
+      <section class="section section--surface" id="how-it-works">
         <div class="container">
-          <div class="editorial-split">
-            <div>
-              <h2 class="section-title">
-                Stop paying per agent to audit 2% of your queue.
-              </h2>
-              <p class="section-lead">
-                Manual spreadsheet sampling misses billing mistakes, policy drift, and sensitive
-                attachments buried in solved tickets. Legacy QA platforms punish growing teams with
-                per-seat fees and lengthy onboarding.
-              </p>
-              <p class="section-lead" style="margin-top: 14px;">
-                RubricCheck QA runs directly inside Zendesk Support via OAuth 2.0, evaluates every
-                eligible ticket automatically on solve, and bills strictly by monthly ticket volume.
-              </p>
+          <div class="section__head" data-reveal>
+            <h2 class="h2">From solved ticket to clean queue in under a second.</h2>
+            <p class="lead">
+              Every ticket runs through one automated pass with zero manual sampling or stored text.
+            </p>
+          </div>
+
+          <div class="pipeline" data-reveal>
+            <div class="pipeline__tabs" role="tablist" aria-label="How RubricCheck QA works">
+              <button
+                class="pipeline__tab"
+                type="button"
+                role="tab"
+                id="tab-step-1"
+                aria-selected="true"
+                aria-controls="panel-step-1"
+                data-step-tab="1"
+              >
+                <span class="pipeline__step-title">
+                  <span class="pipeline__step-num">1</span>
+                  Ticket solved
+                </span>
+                <span class="pipeline__step-desc">
+                  Zendesk fires an HMAC-signed webhook the moment an agent marks a ticket solved.
+                </span>
+              </button>
+
+              <button
+                class="pipeline__tab"
+                type="button"
+                role="tab"
+                id="tab-step-2"
+                aria-selected="false"
+                aria-controls="panel-step-2"
+                tabindex="-1"
+                data-step-tab="2"
+              >
+                <span class="pipeline__step-title">
+                  <span class="pipeline__step-num">2</span>
+                  Rubric and PII scan
+                </span>
+                <span class="pipeline__step-desc">
+                  Gemini scores weighted criteria and inspects attachments in RAM in under 500ms.
+                </span>
+              </button>
+
+              <button
+                class="pipeline__tab"
+                type="button"
+                role="tab"
+                id="tab-step-3"
+                aria-selected="false"
+                aria-controls="panel-step-3"
+                tabindex="-1"
+                data-step-tab="3"
+              >
+                <span class="pipeline__step-title">
+                  <span class="pipeline__step-num">3</span>
+                  Auto-tag and redact
+                </span>
+                <span class="pipeline__step-desc">
+                  Structured QA tags apply automatically and exposed attachments scrub in one click.
+                </span>
+              </button>
             </div>
 
-            <div class="stat-list">
-              <div class="stat-row">
-                <div class="stat-row__val stat-row__val--brand">100%</div>
-                <div>
-                  <h3 class="stat-row__title">Full queue rubric coverage</h3>
-                  <p class="stat-row__desc">
-                    Every solved ticket is scored automatically via webhook against weighted 0–4
-                    criteria and Yes/No compliance checks.
-                  </p>
+            <div class="pipeline__stage">
+              <div
+                class="pipeline__panel is-active"
+                role="tabpanel"
+                id="panel-step-1"
+                aria-labelledby="tab-step-1"
+                data-step-panel="1"
+              >
+                <div class="flow-board">
+                  <div class="flow-board__pane">
+                    <h3 class="flow-board__heading">Incoming Zendesk event</h3>
+                    <div class="flow-rows">
+                      <div class="flow-row">
+                        <span class="flow-row__k">Trigger</span>
+                        <span class="flow-row__v">Ticket #10482 solved</span>
+                      </div>
+                      <div class="flow-row">
+                        <span class="flow-row__k">Signature check</span>
+                        <span class="flow-row__v flow-row__v--brand">HMAC verified</span>
+                      </div>
+                      <div class="flow-row">
+                        <span class="flow-row__k">Exclude tags</span>
+                        <span class="flow-row__v">None matched</span>
+                      </div>
+                      <div class="flow-row">
+                        <span class="flow-row__k">SHA-256 fingerprint</span>
+                        <span class="flow-row__v">New revision queued</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="flow-board__pane flow-board__pane--tinted">
+                    <h3 class="flow-board__heading">Transient fetch over OAuth 2.0</h3>
+                    <div class="flow-rows">
+                      <div class="flow-row">
+                        <span class="flow-row__k">Transcript buffer</span>
+                        <span class="flow-row__v">RAM only (max 35k chars)</span>
+                      </div>
+                      <div class="flow-row">
+                        <span class="flow-row__k">Attachment #991042</span>
+                        <span class="flow-row__v">Streamed into memory</span>
+                      </div>
+                      <div class="flow-row">
+                        <span class="flow-row__k">Disk or bucket writes</span>
+                        <span class="flow-row__v flow-row__v--brand">0 bytes persisted</span>
+                      </div>
+                    </div>
+                    <p class="flow-note">
+                      Unchanged tickets hit SHA-256 cache immediately at zero quota cost.
+                    </p>
+                  </div>
                 </div>
               </div>
-              <div class="stat-row">
-                <div class="stat-row__val">$0–$299</div>
-                <div>
-                  <h3 class="stat-row__title">Flat-rate tiers, unlimited agents</h3>
-                  <p class="stat-row__desc">
-                    Add 10 or 250 support agents without changing your plan. SHA-256 caching keeps
-                    unchanged re-scans at zero quota.
-                  </p>
+
+              <div
+                class="pipeline__panel"
+                role="tabpanel"
+                id="panel-step-2"
+                aria-labelledby="tab-step-2"
+                data-step-panel="2"
+                hidden
+              >
+                <div class="flow-board">
+                  <div class="flow-board__pane">
+                    <h3 class="flow-board__heading">Single calibrated Gemini pass (185ms)</h3>
+                    <div class="flow-visual-bar" aria-hidden="true">
+                      <div class="flow-visual-bar__fill"></div>
+                    </div>
+                    <div class="flow-rows">
+                      <div class="flow-row">
+                        <span class="flow-row__k">Weighted QA score</span>
+                        <span class="flow-row__v flow-row__v--brand">87 / 100 (Pass)</span>
+                      </div>
+                      <div class="flow-row">
+                        <span class="flow-row__k">Rubric criteria</span>
+                        <span class="flow-row__v">5 of 5 passed</span>
+                      </div>
+                      <div class="flow-row">
+                        <span class="flow-row__k">Attachment #991042</span>
+                        <span class="flow-row__v flow-row__v--danger">Credit card (96%)</span>
+                      </div>
+                      <div class="flow-row">
+                        <span class="flow-row__k">Memory cleanup</span>
+                        <span class="flow-row__v">Buffers released</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="flow-shot-pane">
+                    <img
+                      src="./assets/sidebar-pii-light.webp"
+                      alt="RubricCheck QA ticket sidebar displaying 87/100 score and flagged payment card attachment"
+                      width="360"
+                      height="760"
+                    />
+                  </div>
                 </div>
               </div>
-              <div class="stat-row">
-                <div class="stat-row__val">RAM-only</div>
-                <div>
-                  <h3 class="stat-row__title">Visual &amp; PDF PII detection</h3>
-                  <p class="stat-row__desc">
-                    Inspects screenshots and PDFs in volatile memory for payment cards, SSNs,
-                    passports, and exposed secrets — then scrubs permanently via Zendesk's API.
-                  </p>
+
+              <div
+                class="pipeline__panel"
+                role="tabpanel"
+                id="panel-step-3"
+                aria-labelledby="tab-step-3"
+                data-step-panel="3"
+                hidden
+              >
+                <div class="flow-board">
+                  <div class="flow-board__pane">
+                    <h3 class="flow-board__heading">Automated Zendesk ticket tags</h3>
+                    <div class="flow-rows">
+                      <div class="flow-row">
+                        <span class="flow-row__k">Quality tag</span>
+                        <span class="flow-row__v flow-row__v--brand">qa_pass</span>
+                      </div>
+                      <div class="flow-row">
+                        <span class="flow-row__k">Exposure tag</span>
+                        <span class="flow-row__v flow-row__v--danger">pii_attachment_flagged</span>
+                      </div>
+                      <div class="flow-row">
+                        <span class="flow-row__k">Coaching queue</span>
+                        <span class="flow-row__v">Routes via Zendesk Views</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="flow-board__pane flow-board__pane--tinted">
+                    <h3 class="flow-board__heading">Permanent Zendesk redaction</h3>
+                    <div class="flow-rows">
+                      <div class="flow-row">
+                        <span class="flow-row__k">Default mode</span>
+                        <span class="flow-row__v">1-click with 2-step confirm</span>
+                      </div>
+                      <div class="flow-row">
+                        <span class="flow-row__k">Opt-in Auto-Redact</span>
+                        <span class="flow-row__v">Off by default (Growth &amp; Scale)</span>
+                      </div>
+                      <div class="flow-row">
+                        <span class="flow-row__k">Confidence gate</span>
+                        <span class="flow-row__v flow-row__v--brand">&ge; 95% probability &amp; confidence</span>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -180,151 +341,117 @@
         </div>
       </section>
 
-      <section class="section section--surface" id="features">
+      <section class="section" id="features">
         <div class="container">
-          <div class="section-head section-head--split">
+          <div class="section__head section__head--row" data-reveal>
             <div>
-              <h2 class="section-title">Native to Zendesk Garden — Light and Dark Mode.</h2>
-              <p class="section-lead">
-                Syncs automatically with each agent's Zendesk color scheme so scores, criteria
-                rationales, and PII alerts read cleanly in any workspace without visual friction.
+              <h2 class="h2">Built to feel native inside Zendesk.</h2>
+              <p class="lead">
+                Syncs automatically with each agent's Zendesk Light or Dark theme.
               </p>
             </div>
-            <div class="theme-switch" role="group" aria-label="Preview Zendesk theme">
+            <div class="segmented" role="group" aria-label="Preview Zendesk color theme">
               <button
-                class="theme-switch__btn"
+                class="segmented__btn"
                 type="button"
                 data-preview-theme="light"
                 aria-pressed="false"
               >
-                Light Mode
+                Light
               </button>
               <button
-                class="theme-switch__btn"
+                class="segmented__btn"
                 type="button"
                 data-preview-theme="dark"
                 aria-pressed="true"
               >
-                Dark Mode
+                Dark
               </button>
             </div>
           </div>
 
-          <div class="showcase-grid">
-            <figure class="stage-frame stage-frame--dark showcase-sidebar" data-theme-frame style="margin: 0;">
-              <figcaption class="stage-frame__bar">
-                <span>Ticket Sidebar</span>
-                <span class="stage-frame__tag">2-second scan</span>
-              </figcaption>
+          <div class="workspace-stage" data-reveal>
+            <figure class="ui-shot ui-shot--dark workspace-stage__side" data-theme-frame>
               <img
                 data-theme-img="sidebar"
                 src="./assets/sidebar-pii-dark.webp"
-                alt="RubricCheck QA ticket sidebar in Zendesk Dark Mode showing 87/100 Pass score and credit card PII redaction alert"
+                alt="RubricCheck QA ticket sidebar in Zendesk Dark Mode showing score and PII redaction alert"
                 width="360"
                 height="760"
               />
             </figure>
-
-            <figure class="stage-frame stage-frame--dark" data-theme-frame style="margin: 0;">
-              <figcaption class="stage-frame__bar">
-                <span>Workspace Overview &amp; PII Exposure Queue</span>
-                <span class="stage-frame__tag">Data-minimized</span>
-              </figcaption>
+            <figure class="ui-shot ui-shot--dark" data-theme-frame>
               <img
                 data-theme-img="dashboard"
                 src="./assets/dashboard-overview-dark.webp"
-                alt="RubricCheck QA navigation bar dashboard in Zendesk Dark Mode with quality KPIs and PII exposure queue"
+                alt="RubricCheck QA workspace overview in Zendesk Dark Mode"
                 width="1280"
                 height="820"
               />
             </figure>
           </div>
 
-          <ul class="feature-points">
-            <li class="feature-point">
-              <h3>2-second score &amp; status clarity</h3>
+          <div class="editorial-cols" data-reveal>
+            <div class="editorial-col">
+              <h3>Two-second score scan</h3>
               <p>
-                Agents and QA leads see the weighted score, Pass / Needs Coaching / Critical Fail
-                status, and collapsible criterion rationales without hunting across tabs.
+                Weighted score, status, and expandable rationales sit directly beside the ticket
+                conversation.
               </p>
-            </li>
-            <li class="feature-point">
-              <h3>Conditional PII redaction guardrail</h3>
+            </div>
+            <div class="editorial-col">
+              <h3>Conditional PII alerts</h3>
               <p>
-                Clean tickets stay calm with a single verification line. When PII is flagged, one
-                click opens a 2-step irreversible confirmation backed by Zendesk's Redaction API.
+                Clean tickets stay quiet. Exposed cards, IDs, or keys surface one-click scrubbing
+                with two-step confirmation.
               </p>
-            </li>
-            <li class="feature-point">
-              <h3>Automated Zendesk ticket tagging</h3>
+            </div>
+            <div class="editorial-col">
+              <h3>Zero-quota re-scans</h3>
               <p>
-                Applies structured tags (<span class="mono">qa_pass</span>,
-                <span class="mono">qa_needs_coaching</span>, <span class="mono">qa_critical_fail</span>,
-                <span class="mono">pii_attachment_flagged</span>) to drive Zendesk views and triggers.
+                SHA-256 caching returns instant results when a ticket has not changed since its last
+                evaluation.
               </p>
-            </li>
-          </ul>
+            </div>
+          </div>
         </div>
       </section>
 
-      <section class="section">
+      <section class="section section--surface">
         <div class="container">
-          <div class="feature-split">
+          <div class="split-editorial" data-reveal>
             <div>
-              <h2 class="section-title">Custom rubrics, tag exclusions, and multi-brand routing.</h2>
-              <p class="section-lead">
-                Start from curated SaaS, E-Commerce, or Fintech QA templates and tailor every
-                criterion, weight, and automation policy to your support operation.
+              <h2 class="h2">Your rubrics. Your routing rules.</h2>
+              <p class="lead">
+                Start from SaaS, E-Commerce, or Fintech templates and tailor criteria to each queue.
               </p>
-              <ul class="check-list">
+
+              <ul class="hairline-list">
                 <li>
-                  <svg class="check-list__icon" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-                    <path d="M3.5 9.2L7.2 12.9L14.5 5.3" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  <span>
-                    <strong>Weighted 0–4 scales &amp; Yes/No checks:</strong> mark compliance items
-                    as critical fail so policy breaches never slip past a high empathy score.
-                  </span>
+                  <h3>Weighted scales and critical fails</h3>
+                  <p>
+                    Mix 0 to 4 scoring criteria with mandatory Yes/No compliance gates.
+                  </p>
                 </li>
                 <li>
-                  <svg class="check-list__icon" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-                    <path d="M3.5 9.2L7.2 12.9L14.5 5.3" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  <span>
-                    <strong>Exclude tags (0 quota):</strong> skip spam, auto-closed notifications,
-                    or internal queues before evaluation ever runs.
-                  </span>
+                  <h3>Exclude tags at zero quota</h3>
+                  <p>
+                    Skip spam, auto-closed notifications, or internal queues before scoring runs.
+                  </p>
                 </li>
                 <li>
-                  <svg class="check-list__icon" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-                    <path d="M3.5 9.2L7.2 12.9L14.5 5.3" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  <span>
-                    <strong>Multi-Brand &amp; Group routing (Scale):</strong> bind dedicated rubrics
-                    to specific Zendesk Brand IDs and Group IDs with deterministic priority order.
-                  </span>
-                </li>
-                <li>
-                  <svg class="check-list__icon" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-                    <path d="M3.5 9.2L7.2 12.9L14.5 5.3" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  <span>
-                    <strong>Opt-in Auto-Redact (Growth+):</strong> off by default; requires explicit
-                    admin confirmation and triggers only when probability and confidence are both
-                    &ge; 95%.
-                  </span>
+                  <h3>Multi-brand and group routing</h3>
+                  <p>
+                    Bind dedicated rubrics to Zendesk Brand and Group IDs on Scale.
+                  </p>
                 </li>
               </ul>
             </div>
 
-            <figure class="stage-frame" style="margin: 0;">
-              <figcaption class="stage-frame__bar">
-                <span>Rubric Builder &amp; Multi-Brand Policy Routing</span>
-                <span class="stage-frame__tag">nav_bar &middot; Rubrics</span>
-              </figcaption>
+            <figure class="ui-shot">
               <img
                 src="./assets/dashboard-rubrics-light.webp"
-                alt="RubricCheck QA rubric builder showing templates, exclude tags, multi-brand and group routing, and weighted scoring criteria"
+                alt="RubricCheck QA rubric builder with templates, exclude tags, and multi-brand routing"
                 width="1280"
                 height="820"
               />
@@ -335,227 +462,208 @@
 
       <section class="section section--night" id="security">
         <div class="container">
-          <div class="section-head">
-            <h2 class="section-title">Engineered for zero ticket content retention.</h2>
-            <p class="section-lead">
-              Built for privacy-conscious support teams. RubricCheck QA processes transcripts and
-              attachments transiently without building a shadow copy of your customer conversations.
+          <div class="section__head" data-reveal>
+            <h2 class="h2">Zero ticket content stored.</h2>
+            <p class="lead">
+              Conversations and attachments stay in volatile memory and vanish when scoring ends.
             </p>
           </div>
 
-          <div class="security-grid">
-            <article class="security-card">
-              <span class="security-card__label">DATA MINIMIZATION</span>
-              <h3>Zero ticket content stored</h3>
+          <div class="night-grid" data-reveal>
+            <div class="night-cell">
+              <h3>IDs and scores only</h3>
               <p>
-                Our Firestore database stores only opaque ticket IDs, numeric assignee IDs, rubric
-                scores, SHA-256 cache hashes, and timestamps. Ticket subjects, message bodies, agent
-                names, and attachment URLs are never persisted.
+                Firestore stores opaque ticket IDs, numeric assignee IDs, rubric scores, and
+                timestamps. Subjects, messages, agent names, and attachment URLs are never saved.
               </p>
-            </article>
-
-            <article class="security-card">
-              <span class="security-card__label">VOLATILE MEMORY</span>
-              <h3>RAM-only attachment scanning</h3>
+            </div>
+            <div class="night-cell">
+              <h3>RAM-only attachment inspection</h3>
               <p>
-                Customer screenshots and PDFs are streamed into memory solely for real-time PII
-                classification and discarded immediately after the request completes. Files are never
-                written to disk or cloud object buckets.
+                Screenshots and PDFs stream into memory for real-time PII detection and clear
+                immediately without touching disk or cloud storage.
               </p>
-            </article>
-
-            <article class="security-card">
-              <span class="security-card__label">PAID-TIER AI</span>
-              <h3>Zero model training on your data</h3>
+            </div>
+            <div class="night-cell">
+              <h3>Paid-tier Gemini API</h3>
               <p>
-                Evaluations run on Google's paid-tier Gemini Decisions API, where prompts and
-                attachments are not used to train foundation models. Strict length caps and SHA-256
-                deduplication prevent runaway calls.
+                Evaluations run on Google's paid-tier Decisions API, where customer transcripts and
+                attachments are never used to train models.
               </p>
-            </article>
-
-            <article class="security-card">
-              <span class="security-card__label">ZENDESK OAUTH 2.0</span>
-              <h3>Minimal scopes &amp; encrypted tokens</h3>
+            </div>
+            <div class="night-cell">
+              <h3>Zendesk OAuth 2.0 and AES-256-GCM</h3>
               <p>
-                Uses Zendesk OAuth 2.0 with rotating refresh tokens, RS256 signed app URLs, and
-                AES-256-GCM encryption at rest for tenant credentials and webhook signing secrets.
+                Minimal scopes, automatic rotating refresh tokens, RS256 signed URLs, and encrypted
+                credentials at rest.
               </p>
-            </article>
+            </div>
           </div>
 
-          <div class="security-footer">
-            <span>Full sub-processor list and data deletion workflow documented publicly.</span>
-            <a class="btn btn--night-secondary btn--sm" href="./privacy.html">
-              Read Privacy Policy
+          <div class="night-foot">
+            <span>Public sub-processor list and 14-day deletion workflow.</span>
+            <a class="text-link text-link--on-dark" href="./privacy.html">
+              Read Privacy Policy &rarr;
             </a>
           </div>
         </div>
       </section>
 
-      <section class="section">
+      <section class="section section--bg" id="pricing">
         <div class="container">
-          <div class="section-head section-head--split">
+          <div class="section__head section__head--row" data-reveal>
             <div>
-              <h2 class="section-title">Predictable flat-rate pricing.</h2>
-              <p class="section-lead">
-                Every tier includes unlimited Zendesk agents, automatic Light/Dark UI sync, and zero
-                ticket content storage. Save ~15% on annual billing.
+              <h2 class="h2">Flat-rate pricing for unlimited agents.</h2>
+              <p class="lead">
+                Start free up to 100 tickets a month. Upgrade only when ticket volume grows.
               </p>
             </div>
-            <a class="btn btn--secondary" href="./pricing.html">Compare full plan details</a>
+            <div class="segmented" role="group" aria-label="Billing frequency">
+              <button
+                class="segmented__btn"
+                type="button"
+                data-billing-cycle="monthly"
+                aria-pressed="true"
+              >
+                Monthly
+              </button>
+              <button
+                class="segmented__btn"
+                type="button"
+                data-billing-cycle="annual"
+                aria-pressed="false"
+              >
+                Annual (Save 15%)
+              </button>
+            </div>
           </div>
 
-          <div class="pricing-grid">
-            <article class="plan-card">
-              <div class="plan-card__head">
-                <h3 class="plan-card__name">Free</h3>
+          <div class="tier-matrix" data-reveal>
+            <div class="tier-col">
+              <h3 class="tier-col__name">Free</h3>
+              <div class="tier-col__price">
+                <span class="tier-col__amount" data-price-monthly="$0" data-price-annual="$0">$0</span>
+                <span class="tier-col__unit">/mo</span>
               </div>
-              <div class="plan-card__price">
-                <span class="plan-card__amount">$0</span>
-                <span class="plan-card__unit">/mo</span>
-              </div>
-              <p class="plan-card__sub">No credit card required</p>
-              <div class="plan-card__quota">100 tickets / month</div>
-              <ul class="plan-card__list">
-                <li>
-                  <svg class="plan-card__check" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M3 8.2L6.3 11.5L13 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  Unlimited Zendesk agents
-                </li>
-                <li>
-                  <svg class="plan-card__check" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M3 8.2L6.3 11.5L13 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  1 rubric &middot; up to 5 criteria
-                </li>
-                <li>
-                  <svg class="plan-card__check" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M3 8.2L6.3 11.5L13 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  PII flagging &amp; 1-click scrub
-                </li>
+              <p class="tier-col__note" data-note-monthly="No credit card required" data-note-annual="No credit card required">
+                No credit card required
+              </p>
+              <div class="tier-col__quota">100 tickets / month</div>
+              <ul class="tier-col__list">
+                <li>Unlimited Zendesk agents</li>
+                <li>1 rubric, up to 5 criteria</li>
+                <li>PII flagging and 1-click scrub</li>
               </ul>
-              <a class="btn btn--secondary" href="./pricing.html">Get started</a>
-            </article>
+              <a
+                class="btn btn--outline"
+                href="./pricing.html"
+                data-install-cta
+                data-live-label="Install Free"
+              >
+                Compare Free
+              </a>
+            </div>
 
-            <article class="plan-card">
-              <div class="plan-card__head">
-                <h3 class="plan-card__name">Starter</h3>
+            <div class="tier-col">
+              <h3 class="tier-col__name">Starter</h3>
+              <div class="tier-col__price">
+                <span class="tier-col__amount" data-price-monthly="$79" data-price-annual="$69">$79</span>
+                <span class="tier-col__unit">/mo</span>
               </div>
-              <div class="plan-card__price">
-                <span class="plan-card__amount">$79</span>
-                <span class="plan-card__unit">/mo</span>
-              </div>
-              <p class="plan-card__sub">$69/mo billed annually</p>
-              <div class="plan-card__quota">1,500 tickets / month</div>
-              <ul class="plan-card__list">
-                <li>
-                  <svg class="plan-card__check" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M3 8.2L6.3 11.5L13 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  Unlimited Zendesk agents
-                </li>
-                <li>
-                  <svg class="plan-card__check" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M3 8.2L6.3 11.5L13 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  3 rubrics &middot; up to 15 criteria
-                </li>
-                <li>
-                  <svg class="plan-card__check" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M3 8.2L6.3 11.5L13 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  Automated solve webhooks
-                </li>
+              <p class="tier-col__note" data-note-monthly="Billed monthly" data-note-annual="$828 billed annually">
+                Billed monthly
+              </p>
+              <div class="tier-col__quota">1,500 tickets / month</div>
+              <ul class="tier-col__list">
+                <li>Unlimited Zendesk agents</li>
+                <li>3 rubrics, up to 15 criteria</li>
+                <li>Automated solve webhooks</li>
               </ul>
-              <a class="btn btn--secondary" href="./pricing.html">See Starter</a>
-            </article>
+              <a
+                class="btn btn--outline"
+                href="./pricing.html"
+                data-install-cta
+                data-live-label="Install on Zendesk"
+              >
+                Compare Starter
+              </a>
+            </div>
 
-            <article class="plan-card plan-card--featured">
-              <div class="plan-card__head">
-                <h3 class="plan-card__name">Growth</h3>
-                <span class="plan-card__badge">Popular</span>
+            <div class="tier-col tier-col--featured">
+              <h3 class="tier-col__name">Growth</h3>
+              <div class="tier-col__price">
+                <span class="tier-col__amount" data-price-monthly="$149" data-price-annual="$129">$149</span>
+                <span class="tier-col__unit">/mo</span>
               </div>
-              <div class="plan-card__price">
-                <span class="plan-card__amount">$149</span>
-                <span class="plan-card__unit">/mo</span>
-              </div>
-              <p class="plan-card__sub">$129/mo billed annually</p>
-              <div class="plan-card__quota">5,000 tickets / month</div>
-              <ul class="plan-card__list">
-                <li>
-                  <svg class="plan-card__check" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M3 8.2L6.3 11.5L13 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  100 rubrics &middot; up to 30 criteria
-                </li>
-                <li>
-                  <svg class="plan-card__check" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M3 8.2L6.3 11.5L13 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  Opt-in Auto-Redact (&ge; 95%)
-                </li>
-                <li>
-                  <svg class="plan-card__check" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M3 8.2L6.3 11.5L13 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  CSV QA score exports
-                </li>
+              <p class="tier-col__note" data-note-monthly="Billed monthly" data-note-annual="$1,548 billed annually">
+                Billed monthly
+              </p>
+              <div class="tier-col__quota">5,000 tickets / month</div>
+              <ul class="tier-col__list">
+                <li>100 rubrics, up to 30 criteria</li>
+                <li>Opt-in Auto-Redact (&ge; 95%)</li>
+                <li>CSV QA score exports</li>
               </ul>
-              <a class="btn btn--primary" href="./pricing.html">See Growth</a>
-            </article>
+              <a
+                class="btn btn--brand"
+                href="./pricing.html"
+                data-install-cta
+                data-live-label="Install on Zendesk"
+              >
+                Compare Growth
+              </a>
+            </div>
 
-            <article class="plan-card">
-              <div class="plan-card__head">
-                <h3 class="plan-card__name">Scale</h3>
+            <div class="tier-col">
+              <h3 class="tier-col__name">Scale</h3>
+              <div class="tier-col__price">
+                <span class="tier-col__amount" data-price-monthly="$299" data-price-annual="$249">$299</span>
+                <span class="tier-col__unit">/mo</span>
               </div>
-              <div class="plan-card__price">
-                <span class="plan-card__amount">$299</span>
-                <span class="plan-card__unit">/mo</span>
-              </div>
-              <p class="plan-card__sub">$249/mo billed annually</p>
-              <div class="plan-card__quota">15,000 tickets / month</div>
-              <ul class="plan-card__list">
-                <li>
-                  <svg class="plan-card__check" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M3 8.2L6.3 11.5L13 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  500 rubrics &middot; up to 50 criteria
-                </li>
-                <li>
-                  <svg class="plan-card__check" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M3 8.2L6.3 11.5L13 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  Multi-Brand &amp; Group routing
-                </li>
-                <li>
-                  <svg class="plan-card__check" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M3 8.2L6.3 11.5L13 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  Opt-in Auto-Redact &amp; CSV
-                </li>
+              <p class="tier-col__note" data-note-monthly="Billed monthly" data-note-annual="$2,988 billed annually">
+                Billed monthly
+              </p>
+              <div class="tier-col__quota">15,000 tickets / month</div>
+              <ul class="tier-col__list">
+                <li>500 rubrics, up to 50 criteria</li>
+                <li>Multi-brand and group routing</li>
+                <li>Opt-in Auto-Redact and CSV</li>
               </ul>
-              <a class="btn btn--secondary" href="./pricing.html">See Scale</a>
-            </article>
+              <a
+                class="btn btn--outline"
+                href="./pricing.html"
+                data-install-cta
+                data-live-label="Install on Zendesk"
+              >
+                Compare Scale
+              </a>
+            </div>
+          </div>
+
+          <div class="pricing-foot">
+            <span>Billed via Paddle Merchant of Record. Hard quota caps with zero surprise overages.</span>
+            <a class="text-link" href="./pricing.html">Full plan comparison &rarr;</a>
           </div>
         </div>
       </section>
 
-      <section class="cta-band">
-        <div class="container cta-band__inner">
+      <section class="closing">
+        <div class="container closing__inner">
           <div>
-            <h2 class="cta-band__title">Ready to automate QA inside Zendesk?</h2>
-            <p class="cta-band__sub">
-              Connect via OAuth 2.0 in under three minutes. Questions? Reach us at
+            <h2 class="h2" style="margin-bottom: 8px;">Score every ticket without per-seat fees.</h2>
+            <p class="lead">
+              Launching on Zendesk Marketplace. Questions? Email
               <a href="mailto:support@luflow.dev">support@luflow.dev</a>.
             </p>
           </div>
-          <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-            <a class="btn btn--primary" href="./pricing.html">View pricing</a>
-            <a class="btn btn--secondary" href="./support.html">Setup guide</a>
-          </div>
+          <a
+            class="btn btn--ink"
+            href="./pricing.html"
+            data-install-cta
+            data-live-label="Install on Zendesk Marketplace"
+          >
+            View full pricing
+          </a>
         </div>
       </section>
     </main>
@@ -563,8 +671,7 @@
     <footer class="site-footer">
       <div class="container site-footer__inner">
         <div class="site-footer__brand">
-          <strong>RubricCheck QA by Lu Flow</strong>
-          <span>&copy; 2026 Lu Flow. Built for Zendesk Support.</span>
+          <strong>RubricCheck QA by Lu Flow</strong> &middot; &copy; 2026 Lu Flow
         </div>
         <nav class="site-footer__links" aria-label="Footer">
           <a href="./pricing.html">Pricing</a>

@@ -1,19 +1,19 @@
 # RubricCheck QA (Lu Flow) — Status
-- **Last Updated:** 2026-11-30 03:41
-- **Current Phase:** Stage 2 Complete (100% — Stopped before Stage 3)
+- **Last Updated:** 2026-11-30 05:40
+- **Current Phase:** Stage 2 Complete + Site Redesign Live (100% — Stopped before Stage 3)
 - **Health:** GREEN
-- **Guardrails Check:** Paddle Sandbox ONLY (0 Live touches) | Zero Marketplace / YouTube submission | `ALERT_EMAIL=muziclulu@gmail.com` (public support `support@luflow.dev`) | Zero Ticket Content Storage (`rubriccheck-prod`) | Auto-Redact OFF (`>=0.95`) | Existing `luflow.dev` routes & Email Routing untouched
+- **Guardrails Check:** Paddle Sandbox ONLY | Zero Marketplace / YouTube submission | `ALERT_EMAIL=muziclulu@gmail.com` (`support@luflow.dev` public) | Zero Ticket Content Storage (`rubriccheck-prod`) | Auto-Redact OFF (`>=0.95`) | Existing `luflow.dev` routes & Email Routing untouched
 - **Completed:**
-  - Part 0: Switched internal fallback alert (`ALERT_EMAIL`) to `muziclulu@gmail.com` while keeping customer-facing `/health` & UI at `support@luflow.dev`
-  - Part 1–2: Flagship Zendesk Garden v9 redesign (`ticket_sidebar` + 4-tab `nav_bar`), automatic Light & Dark Mode sync (`colorScheme` zero-flash + ZAF listener), Multi-Brand & Group Routing (`Scale` lock), `Exclude tags`, 2-step PII redaction confirm; 18/18 tests & build passed
-  - Part 3: Deployed Cloud Run `rubriccheck-qa-00011-2w9` (`200 OK`); verified responsive UI across `320px`, `375px`, `768px`, `1024px`, `1440px` (Light + Dark) with 16 screenshots saved in `qa-screenshots/stage2/`
-  - Part 4: Built 5-page `docs-site/` with real Stage 2 WebP screenshots + Light/Dark toggle + Monthly/Annual toggle; deployed isolated Cloudflare Pages `rubriccheck-docs` + surgical Worker `rubriccheck-docs-router`
-  - Verified live HTTP `200 OK` on all `/rubriccheck/` pages + assets AND HTTP `200 OK` untouched on `/`, `/readygate`, `/fieldguard`, `/linkguard`, `/approveshield/`, `/monday-domain-verification.json`; updated ZAF `termsConditionsURL`
-- **In Progress:** Stopped at Stage 2 Gate (awaiting user review of `qa-screenshots/stage2/` & approval for Stage 3)
-- **Blockers / Waiting on User:** Stage 2 sign-off before Stage 3 (note: `d3v-luflow.zendesk.com` idle session timed out to sign-in; Zendesk Sponsored `#15579329` & Global OAuth `#52967` async review pending)
+  - Part 0–3: Flagship Zendesk Garden v9 app (`ticket_sidebar` + 4-tab `nav_bar`, auto Light/Dark sync, Multi-Brand & Group Routing) deployed to Cloud Run `rubriccheck-qa-00011-2w9`; 18/18 tests passed
+  - Site Redesign (`gemini-frontend-design`, Linear/Vercel/Stripe editorial): Eliminated card clutter, eyebrows, pills, 3rd monospace font, and em-dashes; cut copy ~55%; added interactive 3-step visual workflow (`Ticket solved` -> `Rubric & PII scan` -> `Auto-tag & redact`), hairline pricing matrix, and subtle scroll reveals
+  - Centralized `ZENDESK_MARKETPLACE_INSTALL_URL` in `docs-site/app.js` (ready for 1-click Marketplace install in Stage 3; zero manual setup detours in Hero)
+  - Multi-viewport Visual QA (`1440px`, `768px`, `375px`) passed across all 5 pages; screenshots saved in `qa-screenshots/stage2-site/`
+  - Redeployed isolated Cloudflare Pages `rubriccheck-docs` (`cc0cf1f6`); verified live HTTP `200 OK` on all `/rubriccheck/` pages + assets AND untouched `200 OK` on all existing `luflow.dev` routes
+- **In Progress:** Stopped at Stage 2 Gate (awaiting review of redesigned `https://luflow.dev/rubriccheck/` & approval for Stage 3)
+- **Blockers / Waiting on User:** Stage 3 approval + final Zendesk Marketplace URL to wire into `ZENDESK_MARKETPLACE_INSTALL_URL` (Zendesk Sponsored `#15579329` & Global OAuth `#52967` async review pending)
 - **Live Links & Artifacts:**
   - Product Site: `https://luflow.dev/rubriccheck/` (`pricing.html`, `privacy.html`, `terms.html`, `support.html`)
-  - Cloudflare Isolated Infra: Pages `rubriccheck-docs.pages.dev` + Worker `rubriccheck-docs-router`
-  - Cloud Run: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00011-2w9`, Firestore `rubriccheck-prod`)
-  - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck` (`main`) | QA Screenshots: `qa-screenshots/stage2/`
-- **Next Step:** Await user morning review & approval to start Stage 3 (Paddle Live switch, YouTube demo, Zendesk Marketplace submission).
+  - Cloudflare Isolated Infra: Pages `rubriccheck-docs.pages.dev` (`cc0cf1f6`) + Worker `rubriccheck-docs-router`
+  - Cloud Run: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00011-2w9`)
+  - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck` (`main`) | QA Shots: `qa-screenshots/stage2-site/`
+- **Next Step:** Await user approval to start Stage 3 (Paddle Live switch, YouTube demo, Zendesk Marketplace submission + set `ZENDESK_MARKETPLACE_INSTALL_URL`).
