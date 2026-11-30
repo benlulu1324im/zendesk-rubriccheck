@@ -1,18 +1,18 @@
 # RubricCheck QA (Lu Flow) — Status
-- **Last Updated:** 2026-11-30 01:09
-- **Current Phase:** Stage 1 Complete (100% of Stage 1 · Ready for Stage 2)
+- **Last Updated:** 2026-11-30 02:26
+- **Current Phase:** Stage 1.5 Complete (100% — Ready for Stage 2 Approval)
 - **Health:** GREEN
-- **Guardrails Check:** Firestore `rubriccheck-prod` (Zero Ticket Content Storage) | Paid `gemini-decision-1` + `gemini-3.5-flash-lite` emergency fallback (cap 200/day, 1h alert -> `support@luflow.dev`) | Auto-Redact OFF by default (>=0.95) | Paddle Sandbox ONLY | Zero changes to `luflow.dev` / Cloudflare
+- **Guardrails Check:** Firestore `rubriccheck-prod` (Zero Ticket Content Storage) | Paid `gemini-decision-1` + `gemini-3.5-flash-lite` cap 200/day | Auto-Redact OFF (>=0.95) | Paddle Sandbox ONLY | Zero changes to `luflow.dev` / Cloudflare
 - **Completed:**
-  - Dedicated Firestore Named DB `projects/sheetproof-prod-2611/databases/rubriccheck-prod` provisioned & `FirestoreRepository` implemented with atomic `runTransaction` quota + AES-256-GCM OAuth/webhook encryption
-  - Multi-Brand & Group Rubric Routing (`brandIds`, `groupIds`, `excludeTags`) implemented & gated strictly to `Scale` plan
-  - Exact SHA-256 content-fingerprint cache (`lastCommentId + sortedAttachmentIds + rubricUpdatedAt`) + smart webhook triggers (instant PII on attachment, QA on `solved/closed`, skip plain replies & excluded tags)
-  - Emergency fallback guard (`MAX_DAILY_FALLBACK_CALLS=200`, 1h throttled alert to `support@luflow.dev`, 35k-char text cap) + dual IP/tenant Rate Limiting (`429`) + Data Minimization (`assigneeId`, `attachmentId`+`commentId` only) + `Lu Flow` / `support@luflow.dev` manifests
-  - Verified: 17/17 Vitest tests (`build`, `typecheck`, local ZAF validation), Cloud Run `rubriccheck-qa-00007-hvv` live (`dbDriver: firestore`, `devMode: false`, `/api/session/dev` returns `403`, Firestore persistence proven across rev 6->7 restart via Paddle Sandbox replay `duplicate: true`)
-- **In Progress:** Stopped at Stage 1 Gate (awaiting approval to begin Stage 2: UI & `luflow.dev/rubriccheck/` docs on Cloudflare)
-- **Blockers / Waiting on User:** Optional: sign into `luflow.zendesk.com` (gated by Cloudflare Turnstile) and click `/oauth/zendesk/start?subdomain=luflow` to store OAuth token into the new `rubriccheck-prod` DB (~9 days left in 14-day Trial)
+  - Step 1: Subdomain renamed to `https://d3v-luflow.zendesk.com` & verified live
+  - Step 2: `zdg-rubriccheck-qa` (`client_id: 41094110286098`) fully configured (logo, description w/ `support@luflow.dev`, 4 minimal scopes, 30m Token Expiration ON) & Secret (`1b0a4f2946...`) backed up in `.env` + Cloud Run
+  - Step 3: Live OAuth connected (`d3v-luflow`), stale `luflow` webhook deleted, active webhook `01M8MVA29KV9DCY6KJZ2NR80SJ` in `rubriccheck-prod`, 2-instance concurrent 30m/30d atomic refresh proven live (`zdRefreshCalls: 1`), Cloud Run `rubriccheck-qa-00009-rbs` live, RS256 `signedUrls: true` ZAF sidebar (`1320392`) evaluated Ticket #2 live (`44/100`, 208ms)
+  - Step 4: Sponsored Account Request submitted for `d3v-luflow.zendesk.com` — Zendesk Ticket **`#15579329`**
+  - Step 5–6: `Lu Flow` org active on `apps.zendesk.com` (`Apps` & `OAuth Clients` unlocked); **Global OAuth** submitted for `d3v-luflow` / `zdg-rubriccheck-qa` — Zendesk Submission **`#52967`** (~1 week review)
+- **In Progress:** Stopped at Stage 1.5 Gate (awaiting approval to begin Stage 2: UI polish & `luflow.dev/rubriccheck/` Cloudflare docs)
+- **Blockers / Waiting on User:** None (Zendesk async review in progress: Sponsored `#15579329`, Global OAuth `#52967`)
 - **Live Links & Artifacts:**
-  - Cloud Run: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00007-hvv`, Firestore `rubriccheck-prod`)
+  - Cloud Run: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00009-rbs`, Firestore `rubriccheck-prod`)
   - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck` (`main`)
-  - Zendesk Sandbox: `https://luflow.zendesk.com` (`app_id: 1320392`, ~9 days left in Trial) | Paddle Sandbox ONLY (`ntfset_01m88102fgk6yfe4ygjxmrawm8`)
-- **Next Step:** Await user go-ahead for Stage 2 (UI polish & isolated Cloudflare Pages + Worker docs under `https://luflow.dev/rubriccheck/`).
+  - Zendesk Dev: `https://d3v-luflow.zendesk.com` (`app_id: 1320392`, webhook `01M8MVA29KV9DCY6KJZ2NR80SJ`) | Portal: `https://apps.zendesk.com`
+- **Next Step:** Await user go-ahead for Stage 2 (UI redesign + isolated Cloudflare Pages & Worker docs at `https://luflow.dev/rubriccheck/`).
