@@ -109,7 +109,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     geminiFallbackModel: env.GEMINI_FALLBACK_MODEL ?? 'gemini-3.5-flash-lite',
     geminiAllowFallback: env.GEMINI_ALLOW_FALLBACK !== 'false',
     maxDailyFallbackCalls: Math.max(1, Number(env.MAX_DAILY_FALLBACK_CALLS ?? 200)),
-    alertEmail: env.ALERT_EMAIL ?? 'support@luflow.dev',
+    alertEmail: env.ALERT_EMAIL ?? 'muziclulu@gmail.com',
     alertWebhookUrl: env.ALERT_WEBHOOK_URL ?? '',
     rateLimitApiPerMin: Math.max(5, Number(env.RATE_LIMIT_API_PER_MIN ?? 120)),
     rateLimitWebhookPerMin: Math.max(10, Number(env.RATE_LIMIT_WEBHOOK_PER_MIN ?? 240)),

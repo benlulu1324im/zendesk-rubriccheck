@@ -773,7 +773,7 @@ describe('RubricCheck Backend End-to-End Flows', () => {
       GEMINI_API_KEY: 'test-paid-key',
       GEMINI_ALLOW_FALLBACK: 'true',
       MAX_DAILY_FALLBACK_CALLS: '2',
-      ALERT_EMAIL: 'support@luflow.dev',
+      ALERT_EMAIL: 'muziclulu@gmail.com',
     });
     const engine = new GeminiDecisionEngine(config, mockFetch, repo, async (payload) => {
       alerts.push(payload);
@@ -787,7 +787,7 @@ describe('RubricCheck Backend End-to-End Flows', () => {
     expect(capturedPrimaryTextLen).toBe(MAX_TRANSCRIPT_CHARS);
     expect(capturedFallbackASeqLen).toBe(MAX_TRANSCRIPT_CHARS);
     expect(alerts).toHaveLength(1);
-    expect(alerts[0].alertRecipient).toBe('support@luflow.dev');
+    expect(alerts[0].alertRecipient).toBe('muziclulu@gmail.com');
     expect(alerts[0].errorCode).toBe('HTTP_503');
 
     // 2nd fallback call within 1 hour succeeds, but alert is throttled (still 1 alert!)
@@ -858,7 +858,7 @@ describe('RubricCheck Backend End-to-End Flows', () => {
 
     const form = new URLSearchParams({ token: jwt });
     const zafRes = await prodApp.request(
-      '/zaf/sidebar?origin=https%3A%2F%2Fd3v-luflow.zendesk.com&app_guid=guid-123',
+      '/zaf/sidebar?origin=https%3A%2F%2Fd3v-luflow.zendesk.com&app_guid=guid-123&colorScheme=dark',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -871,6 +871,7 @@ describe('RubricCheck Backend End-to-End Flows', () => {
     expect(loc).toContain('embed=1');
     expect(loc).toContain('subdomain=d3v-luflow');
     expect(loc).toContain('app_guid=guid-123');
+    expect(loc).toContain('colorScheme=dark');
     expect(loc).toContain('#session=');
   });
 

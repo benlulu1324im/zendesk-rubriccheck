@@ -130,7 +130,7 @@ export function createApp(deps: AppDependencies) {
       status: 'ok',
       service: 'rubriccheck-qa',
       vendor: 'Lu Flow',
-      supportEmail: config.alertEmail,
+      supportEmail: 'support@luflow.dev',
       model: config.geminiDecisionModel,
       fallbackModel: config.geminiFallbackModel,
       maxDailyFallbackCalls: config.maxDailyFallbackCalls,
@@ -187,8 +187,12 @@ export function createApp(deps: AppDependencies) {
       });
       const origin = incomingQuery.get('origin');
       const appGuid = incomingQuery.get('app_guid');
+      const colorScheme = incomingQuery.get('colorScheme');
       if (origin) redirectParams.set('origin', origin);
       if (appGuid) redirectParams.set('app_guid', appGuid);
+      if (colorScheme === 'dark' || colorScheme === 'light') {
+        redirectParams.set('colorScheme', colorScheme);
+      }
       const targetUrl = `${config.frontendUrl}/?${redirectParams.toString()}#session=${encodeURIComponent(sessionToken)}`;
       return c.redirect(targetUrl, 302);
     } catch (err) {

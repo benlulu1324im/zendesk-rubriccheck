@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "rubriccheck-docs-router",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-30",
+  "routes": [
+    { "pattern": "luflow.dev/rubriccheck", "zone_name": "luflow.dev" },
+    { "pattern": "luflow.dev/rubriccheck/*", "zone_name": "luflow.dev" },
+    { "pattern": "www.luflow.dev/rubriccheck", "zone_name": "luflow.dev" },
+    { "pattern": "www.luflow.dev/rubriccheck/*", "zone_name": "luflow.dev" }
+  ]
+}

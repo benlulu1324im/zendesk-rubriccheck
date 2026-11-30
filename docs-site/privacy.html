@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacy Policy — RubricCheck QA by Lu Flow</title>
+    <meta
+      name="description"
+      content="Privacy Policy for RubricCheck QA by Lu Flow. Zero ticket content storage, RAM-only attachment PII scanning, paid-tier Gemini API (zero model training), and GDPR rights."
+    />
+    <link rel="canonical" href="https://luflow.dev/rubriccheck/privacy.html" />
+    <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to main content</a>
+
+    <header class="site-header">
+      <div class="container site-header__inner">
+        <div class="brand-lockup">
+          <a class="brand-lockup__home" href="./" aria-label="RubricCheck QA home">
+            <img class="brand-lockup__mark" src="./assets/favicon.svg" alt="" width="28" height="28" />
+            <span>RubricCheck QA</span>
+          </a>
+          <span class="brand-lockup__by">
+            by <a href="https://luflow.dev/">Lu Flow</a>
+          </span>
+        </div>
+
+        <nav class="site-nav" aria-label="Primary">
+          <a class="site-nav__link" href="./#features">Features</a>
+          <a class="site-nav__link" href="./#security">Security</a>
+          <a class="site-nav__link" href="./pricing.html">Pricing</a>
+          <a class="site-nav__link" href="./support.html">Support</a>
+        </nav>
+
+        <div class="header-actions">
+          <a class="btn btn--primary btn--sm" href="./pricing.html">Start free</a>
+        </div>
+
+        <button
+          class="nav-toggle"
+          type="button"
+          data-nav-toggle
+          aria-expanded="false"
+          aria-controls="mobile-drawer"
+          aria-label="Open navigation menu"
+        >
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="mobile-drawer" id="mobile-drawer" data-mobile-drawer>
+        <ul class="mobile-drawer__list">
+          <li><a class="mobile-drawer__link" href="./#features">Features</a></li>
+          <li><a class="mobile-drawer__link" href="./#security">Security</a></li>
+          <li><a class="mobile-drawer__link" href="./pricing.html">Pricing</a></li>
+          <li><a class="mobile-drawer__link" href="./support.html">Support</a></li>
+          <li><a class="mobile-drawer__link" href="https://luflow.dev/">Lu Flow</a></li>
+        </ul>
+        <a class="btn btn--primary mobile-drawer__cta" href="./pricing.html">Start free</a>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="page-hero">
+        <div class="container container--prose">
+          <p class="page-hero__meta">EFFECTIVE DATE: NOVEMBER 2026 &middot; LU FLOW</p>
+          <h1 class="page-hero__title">Privacy Policy</h1>
+          <p class="page-hero__lead">
+            RubricCheck QA is engineered around strict data minimization: zero ticket content
+            storage, volatile RAM-only attachment inspection, and zero AI model training on customer
+            data.
+          </p>
+        </div>
+      </section>
+
+      <article class="prose">
+        <div class="container container--prose">
+          <div class="callout">
+            <h2 class="callout__title">Plain-English summary</h2>
+            <p>
+              We evaluate your Zendesk tickets and attachments transiently in memory and write only
+              numeric IDs, rubric scores, PII category flags, and timestamps to our database. We
+              never store ticket subjects, message bodies, customer emails, agent names, or uploaded
+              images/PDFs.
+            </p>
+          </div>
+
+          <h2>1. Who we are</h2>
+          <p>
+            RubricCheck QA is developed and operated by <strong>Lu Flow</strong>
+            (<a href="https://luflow.dev/">https://luflow.dev</a>). For all privacy, security, or
+            data deletion requests, contact us at
+            <a href="mailto:support@luflow.dev">support@luflow.dev</a>.
+          </p>
+
+          <h2>2. Data minimization: what we store vs. what we never store</h2>
+          <div class="table-wrap" style="margin: 18px 0 24px;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Data category</th>
+                  <th>Stored in Firestore?</th>
+                  <th>Purpose</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Zendesk subdomain, tenant ID, plan tier &amp; quota counters</td>
+                  <td>Yes</td>
+                  <td>Tenant provisioning, monthly hard-cap enforcement, and Paddle billing sync</td>
+                </tr>
+                <tr>
+                  <td>Encrypted OAuth 2.0 tokens &amp; webhook secret</td>
+                  <td>Yes (AES-256-GCM)</td>
+                  <td>Authenticated Zendesk API calls and HMAC webhook verification</td>
+                </tr>
+                <tr>
+                  <td>Rubric configurations, criteria weights &amp; routing IDs</td>
+                  <td>Yes</td>
+                  <td>Scoring tickets and matching Brand / Group routing rules</td>
+                </tr>
+                <tr>
+                  <td>Evaluation metadata (ticket ID, assignee ID, numeric score, status, SHA-256 hash, timestamp)</td>
+                  <td>Yes</td>
+                  <td>Dashboard reporting, CSV export, and 0-quota cache deduplication</td>
+                </tr>
+                <tr>
+                  <td>PII alert metadata (ticket ID, attachment ID, PII category, confidence score, redaction status)</td>
+                  <td>Yes</td>
+                  <td>Powering the PII Exposure Queue and 1-click Zendesk Redaction API calls</td>
+                </tr>
+                <tr>
+                  <td>Ticket subjects, message bodies, internal notes, end-user names/emails, agent names</td>
+                  <td><strong>Never stored</strong></td>
+                  <td>Processed strictly in memory during evaluation and discarded immediately</td>
+                </tr>
+                <tr>
+                  <td>Attachment binaries, screenshots, PDFs, or attachment URLs</td>
+                  <td><strong>Never stored</strong></td>
+                  <td>Streamed into RAM for real-time PII inspection and discarded immediately</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h2>3. RAM-only attachment processing &amp; PII redaction</h2>
+          <p>
+            When a ticket includes image or PDF attachments (up to 4 eligible attachments per ticket,
+            capped by size), RubricCheck QA fetches the bytes via your authorized Zendesk OAuth
+            connection directly into volatile application memory (RAM), classifies potential PII
+            exposures (such as payment card numbers, government IDs, SSNs, or API keys), and
+            immediately releases the buffer after scoring. Attachments are never written to local
+            disk, Cloud Storage buckets, or logs.
+          </p>
+          <p>
+            Permanent redaction occurs exclusively via Zendesk's official Redaction API
+            (<span class="mono">PUT /api/v2/tickets/{id}/comments/{comment_id}/redact</span>):
+          </p>
+          <ul>
+            <li>
+              <strong>Manual 1-click scrub (default on all plans):</strong> triggered only when an
+              authorized Zendesk agent confirms irreversible deletion in a 2-step prompt.
+            </li>
+            <li>
+              <strong>Opt-in Auto-Redact (Growth &amp; Scale):</strong> disabled by default; requires
+              explicit admin opt-in confirmation and triggers only when both PII probability and
+              confidence scores are <strong>&ge; 0.95</strong>.
+            </li>
+          </ul>
+
+          <h2>4. AI processing &amp; zero model training</h2>
+          <p>
+            Ticket transcripts (truncated to a hard safety ceiling of 35,000 characters) and
+            transient attachment bytes are evaluated via Google's <strong>paid-tier Gemini Decisions
+            API</strong> (<span class="mono">gemini-decision-1</span>, with rate-capped paid-tier
+            fallback only during transient outages). Under Google's paid API data-use terms, customer
+            prompts, ticket transcripts, and attachments are <strong>not used to train Google AI
+            models</strong>.
+          </p>
+
+          <h2>5. Security controls</h2>
+          <ul>
+            <li>All traffic in transit is encrypted over TLS 1.2+ (HTTPS).</li>
+            <li>
+              Zendesk OAuth 2.0 tokens and webhook signing secrets are encrypted at rest using
+              <strong>AES-256-GCM</strong> with isolated per-record initialization vectors.
+            </li>
+            <li>
+              Zendesk App Framework iframes authenticate via Zendesk RS256
+              <span class="mono">signedUrls</span> JWTs verified against Zendesk's public key.
+            </li>
+            <li>
+              OAuth access tokens rotate automatically with atomic transaction locking to comply with
+              Zendesk's 2026 expiring-token security model.
+            </li>
+          </ul>
+
+          <h2>6. Sub-processors</h2>
+          <div class="table-wrap" style="margin: 18px 0 24px;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Sub-processor</th>
+                  <th>Role</th>
+                  <th>Data handled</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Google Cloud Platform (Cloud Run &amp; Cloud Firestore)</td>
+                  <td>Application hosting &amp; metadata database</td>
+                  <td>Encrypted OAuth tokens, rubrics, and data-minimized score/ID metadata</td>
+                </tr>
+                <tr>
+                  <td>Google LLC (Gemini Paid-Tier API)</td>
+                  <td>Transient rubric evaluation &amp; PII classification</td>
+                  <td>Transient transcript text &amp; attachment bytes (zero model training)</td>
+                </tr>
+                <tr>
+                  <td>Paddle.com Market Limited</td>
+                  <td>Merchant of Record &amp; billing portal</td>
+                  <td>Subscription billing, invoicing, payment details, and tax/VAT records</td>
+                </tr>
+                <tr>
+                  <td>Cloudflare, Inc.</td>
+                  <td>Static documentation hosting &amp; DNS</td>
+                  <td>Public documentation site delivery (<span class="mono">luflow.dev</span>)</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h2>7. Data retention &amp; deletion (GDPR / CCPA)</h2>
+          <p>
+            We retain tenant configuration and data-minimized evaluation metadata only while your
+            workspace maintains an active installation. You may disconnect Zendesk OAuth at any time
+            from Zendesk Admin Center or request complete workspace deletion (including all rubrics,
+            encrypted tokens, evaluation scores, and PII alert records) by emailing
+            <a href="mailto:support@luflow.dev">support@luflow.dev</a> from an authorized workspace
+            administrator email. Verified deletion requests are completed within 14 days (and sooner
+            where required by law).
+          </p>
+
+          <h2>8. Changes to this policy</h2>
+          <p>
+            If we make material changes to this Privacy Policy, we will update the Effective Date
+            above and post the revised version at
+            <a href="https://luflow.dev/rubriccheck/privacy.html">https://luflow.dev/rubriccheck/privacy.html</a>.
+          </p>
+        </div>
+      </article>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container site-footer__inner">
+        <div class="site-footer__brand">
+          <strong>RubricCheck QA by Lu Flow</strong>
+          <span>&copy; 2026 Lu Flow. Built for Zendesk Support.</span>
+        </div>
+        <nav class="site-footer__links" aria-label="Footer">
+          <a href="./pricing.html">Pricing</a>
+          <a href="./privacy.html">Privacy</a>
+          <a href="./terms.html">Terms</a>
+          <a href="./support.html">Support</a>
+          <a href="https://luflow.dev/">Lu Flow</a>
+          <a href="mailto:support@luflow.dev">support@luflow.dev</a>
+        </nav>
+      </div>
+    </footer>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>

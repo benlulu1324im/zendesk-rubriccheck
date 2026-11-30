@@ -1,18 +1,19 @@
 # RubricCheck QA (Lu Flow) — Status
-- **Last Updated:** 2026-11-30 02:26
-- **Current Phase:** Stage 1.5 Complete (100% — Ready for Stage 2 Approval)
+- **Last Updated:** 2026-11-30 03:41
+- **Current Phase:** Stage 2 Complete (100% — Stopped before Stage 3)
 - **Health:** GREEN
-- **Guardrails Check:** Firestore `rubriccheck-prod` (Zero Ticket Content Storage) | Paid `gemini-decision-1` + `gemini-3.5-flash-lite` cap 200/day | Auto-Redact OFF (>=0.95) | Paddle Sandbox ONLY | Zero changes to `luflow.dev` / Cloudflare
+- **Guardrails Check:** Paddle Sandbox ONLY (0 Live touches) | Zero Marketplace / YouTube submission | `ALERT_EMAIL=muziclulu@gmail.com` (public support `support@luflow.dev`) | Zero Ticket Content Storage (`rubriccheck-prod`) | Auto-Redact OFF (`>=0.95`) | Existing `luflow.dev` routes & Email Routing untouched
 - **Completed:**
-  - Step 1: Subdomain renamed to `https://d3v-luflow.zendesk.com` & verified live
-  - Step 2: `zdg-rubriccheck-qa` (`client_id: 41094110286098`) fully configured (logo, description w/ `support@luflow.dev`, 4 minimal scopes, 30m Token Expiration ON) & Secret (`1b0a4f2946...`) backed up in `.env` + Cloud Run
-  - Step 3: Live OAuth connected (`d3v-luflow`), stale `luflow` webhook deleted, active webhook `01M8MVA29KV9DCY6KJZ2NR80SJ` in `rubriccheck-prod`, 2-instance concurrent 30m/30d atomic refresh proven live (`zdRefreshCalls: 1`), Cloud Run `rubriccheck-qa-00009-rbs` live, RS256 `signedUrls: true` ZAF sidebar (`1320392`) evaluated Ticket #2 live (`44/100`, 208ms)
-  - Step 4: Sponsored Account Request submitted for `d3v-luflow.zendesk.com` — Zendesk Ticket **`#15579329`**
-  - Step 5–6: `Lu Flow` org active on `apps.zendesk.com` (`Apps` & `OAuth Clients` unlocked); **Global OAuth** submitted for `d3v-luflow` / `zdg-rubriccheck-qa` — Zendesk Submission **`#52967`** (~1 week review)
-- **In Progress:** Stopped at Stage 1.5 Gate (awaiting approval to begin Stage 2: UI polish & `luflow.dev/rubriccheck/` Cloudflare docs)
-- **Blockers / Waiting on User:** None (Zendesk async review in progress: Sponsored `#15579329`, Global OAuth `#52967`)
+  - Part 0: Switched internal fallback alert (`ALERT_EMAIL`) to `muziclulu@gmail.com` while keeping customer-facing `/health` & UI at `support@luflow.dev`
+  - Part 1–2: Flagship Zendesk Garden v9 redesign (`ticket_sidebar` + 4-tab `nav_bar`), automatic Light & Dark Mode sync (`colorScheme` zero-flash + ZAF listener), Multi-Brand & Group Routing (`Scale` lock), `Exclude tags`, 2-step PII redaction confirm; 18/18 tests & build passed
+  - Part 3: Deployed Cloud Run `rubriccheck-qa-00011-2w9` (`200 OK`); verified responsive UI across `320px`, `375px`, `768px`, `1024px`, `1440px` (Light + Dark) with 16 screenshots saved in `qa-screenshots/stage2/`
+  - Part 4: Built 5-page `docs-site/` with real Stage 2 WebP screenshots + Light/Dark toggle + Monthly/Annual toggle; deployed isolated Cloudflare Pages `rubriccheck-docs` + surgical Worker `rubriccheck-docs-router`
+  - Verified live HTTP `200 OK` on all `/rubriccheck/` pages + assets AND HTTP `200 OK` untouched on `/`, `/readygate`, `/fieldguard`, `/linkguard`, `/approveshield/`, `/monday-domain-verification.json`; updated ZAF `termsConditionsURL`
+- **In Progress:** Stopped at Stage 2 Gate (awaiting user review of `qa-screenshots/stage2/` & approval for Stage 3)
+- **Blockers / Waiting on User:** Stage 2 sign-off before Stage 3 (note: `d3v-luflow.zendesk.com` idle session timed out to sign-in; Zendesk Sponsored `#15579329` & Global OAuth `#52967` async review pending)
 - **Live Links & Artifacts:**
-  - Cloud Run: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00009-rbs`, Firestore `rubriccheck-prod`)
-  - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck` (`main`)
-  - Zendesk Dev: `https://d3v-luflow.zendesk.com` (`app_id: 1320392`, webhook `01M8MVA29KV9DCY6KJZ2NR80SJ`) | Portal: `https://apps.zendesk.com`
-- **Next Step:** Await user go-ahead for Stage 2 (UI redesign + isolated Cloudflare Pages & Worker docs at `https://luflow.dev/rubriccheck/`).
+  - Product Site: `https://luflow.dev/rubriccheck/` (`pricing.html`, `privacy.html`, `terms.html`, `support.html`)
+  - Cloudflare Isolated Infra: Pages `rubriccheck-docs.pages.dev` + Worker `rubriccheck-docs-router`
+  - Cloud Run: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00011-2w9`, Firestore `rubriccheck-prod`)
+  - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck` (`main`) | QA Screenshots: `qa-screenshots/stage2/`
+- **Next Step:** Await user morning review & approval to start Stage 3 (Paddle Live switch, YouTube demo, Zendesk Marketplace submission).
