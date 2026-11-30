@@ -90,178 +90,232 @@
           <div class="doc-head">
             <h1 class="doc-head__title">Privacy Policy</h1>
             <p class="lead">
-              Zero ticket content storage, volatile RAM-only attachment scanning, and zero AI model
-              training on customer data.
+              How Lu Flow handles data when your organization installs and operates RubricCheck QA
+              inside Zendesk Support.
             </p>
             <p class="doc-head__meta">Effective date: November 2026 &middot; Lu Flow</p>
           </div>
 
           <div class="note-rule">
-            <h2>Summary</h2>
+            <h2>Executive summary</h2>
             <p>
-              We evaluate Zendesk tickets and attachments transiently in memory and write only
-              numeric IDs, rubric scores, PII category flags, and timestamps to our metadata store.
-              Ticket subjects, message bodies, customer emails, agent names, and attachment files
-              are never stored.
+              RubricCheck QA is built around strict data minimization. We evaluate Zendesk tickets
+              and attachments ephemerally in memory and persist only opaque numeric identifiers,
+              weighted rubric scores, PII category flags, and timestamps. Ticket subjects, message
+              bodies, customer names or emails, agent names, and uploaded files are never written to
+              persistent storage and are never used to train any AI or LLM model.
             </p>
           </div>
 
-          <h2>1. Who we are</h2>
+          <h2>1. Scope and data controller relationship</h2>
           <p>
-            RubricCheck QA is developed and operated by <strong>Lu Flow</strong>
-            (<a href="https://luflow.dev/">https://luflow.dev</a>). For privacy, security, or data
-            deletion requests, contact <a href="mailto:support@luflow.dev">support@luflow.dev</a>.
-          </p>
-
-          <h2>2. Data minimization: what we store vs. what we never store</h2>
-          <div class="table-wrap" style="margin: 20px 0 28px;">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Data category</th>
-                  <th>Persisted?</th>
-                  <th>Purpose</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>Zendesk subdomain, tenant ID, plan tier, and monthly quota counters</td>
-                  <td>Yes</td>
-                  <td>Workspace provisioning, hard-cap enforcement, and Paddle billing sync</td>
-                </tr>
-                <tr>
-                  <td>Encrypted OAuth 2.0 tokens and webhook signing secret</td>
-                  <td>Yes (AES-256-GCM)</td>
-                  <td>Authorized Zendesk API calls and HMAC webhook verification</td>
-                </tr>
-                <tr>
-                  <td>Rubric configurations, criteria weights, and routing IDs</td>
-                  <td>Yes</td>
-                  <td>Scoring tickets and matching Brand or Group routing policies</td>
-                </tr>
-                <tr>
-                  <td>Evaluation metadata (ticket ID, assignee ID, numeric score, status, SHA-256 hash, timestamp)</td>
-                  <td>Yes</td>
-                  <td>Overview reporting, CSV export, and zero-quota cache deduplication</td>
-                </tr>
-                <tr>
-                  <td>PII alert metadata (ticket ID, attachment ID, category, confidence score, redaction status)</td>
-                  <td>Yes</td>
-                  <td>PII Exposure Queue and 1-click Zendesk Redaction API calls</td>
-                </tr>
-                <tr>
-                  <td>Ticket subjects, message bodies, internal notes, end-user names/emails, agent names</td>
-                  <td><strong>Never stored</strong></td>
-                  <td>Processed strictly in memory during evaluation and discarded immediately</td>
-                </tr>
-                <tr>
-                  <td>Attachment binaries, screenshots, PDFs, or attachment URLs</td>
-                  <td><strong>Never stored</strong></td>
-                  <td>Streamed into RAM for real-time PII inspection and discarded immediately</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <h2>3. RAM-only attachment processing and PII redaction</h2>
-          <p>
-            When a ticket contains eligible image or PDF attachments (up to 4 per ticket, capped by
-            file size), RubricCheck QA streams bytes via your authorized Zendesk OAuth connection
-            into volatile application memory (RAM), classifies potential PII exposures (payment card
-            numbers, SSNs, passports, API keys), and clears the memory buffer immediately after
-            evaluation. Files are never written to disk, object storage buckets, or logs.
+            This Privacy Policy governs the collection, processing, and protection of information by
+            <strong>Lu Flow</strong> (<a href="https://luflow.dev/">https://luflow.dev</a>) in
+            connection with RubricCheck QA for Zendesk Support ("Service"). When your organization
+            connects a Zendesk workspace to the Service, your organization acts as the Data
+            Controller for its support ticket records, and Lu Flow acts as a Data Processor
+            processing ticket metadata strictly on your documented instructions to provide automated
+            quality assurance scoring and attachment PII redaction.
           </p>
           <p>
-            Permanent redaction executes solely through Zendesk's official Attachment Redaction API:
+            For all privacy inquiries, Data Processing Addendum (DPA) requests, security
+            questionnaires, or data deletion requests, contact us at
+            <a href="mailto:support@luflow.dev">support@luflow.dev</a>.
+          </p>
+
+          <h2>2. Data minimization: what we persist and what we never store</h2>
+          <p>
+            Unlike traditional quality assurance platforms that replicate your entire helpdesk
+            history into a third-party warehouse, RubricCheck QA intentionally avoids persisting
+            customer conversation content. We separate minimal operational metadata from transient
+            ticket content as described below.
+          </p>
+
+          <h3>2.1 Operational metadata we persist</h3>
+          <p>
+            To provision your workspace, enforce monthly plan limits, run configured rubrics, and
+            display quality analytics inside Zendesk, our metadata database stores strictly the
+            following categories of records:
           </p>
           <ul>
             <li>
-              <strong>Manual 1-click scrub (default on all plans):</strong> runs only after an
-              authorized Zendesk agent completes a two-step irreversible deletion prompt.
+              <strong>Workspace and billing configuration:</strong> your Zendesk subdomain, internal
+              tenant identifier, active plan tier, monthly ticket quota counters, and subscription
+              reference identifiers synchronized with our billing provider.
             </li>
             <li>
-              <strong>Opt-in Auto-Redact (Growth and Scale):</strong> disabled by default; requires
-              explicit admin confirmation and triggers only when both PII probability and confidence
-              scores are at least 0.95.
+              <strong>Encrypted integration credentials:</strong> Zendesk OAuth 2.0 access and
+              rotating refresh tokens together with per-tenant webhook signing secrets, all
+              encrypted at rest using AES-256-GCM before storage.
+            </li>
+            <li>
+              <strong>Rubric and routing definitions:</strong> administrator-created rubric names,
+              criteria descriptions, weights, pass thresholds, excluded ticket tags, opt-in
+              Auto-Redact settings, and optional Zendesk Brand ID or Group ID routing mappings.
+            </li>
+            <li>
+              <strong>Data-minimized evaluation logs:</strong> opaque Zendesk ticket IDs, numeric
+              Zendesk assignee IDs, rubric identifiers, calculated numeric scores, pass/fail status
+              codes, evaluation latency metrics, SHA-256 content fingerprints used for zero-quota
+              deduplication, and UTC timestamps.
+            </li>
+            <li>
+              <strong>PII alert metadata:</strong> opaque ticket IDs, Zendesk attachment IDs,
+              detected PII category labels (such as payment card or government ID), confidence
+              scores, and redaction status flags needed to power the in-app PII Exposure Queue and
+              1-click Zendesk redaction workflow.
             </li>
           </ul>
 
-          <h2>4. AI processing and zero model training</h2>
+          <h3>2.2 Information we never store</h3>
           <p>
-            Transcripts (truncated at a hard safety ceiling of 35,000 characters) and transient
-            attachment bytes are evaluated ephemerally by our isolated enterprise AI evaluation
-            engine. Under contractual zero-training data terms, customer prompts, ticket
-            transcripts, and attachments are never retained by inference providers and are never
-            used to train any AI or LLM models.
+            RubricCheck QA never writes customer conversation content or personal identifiers from
+            tickets to persistent storage, analytics databases, or application logs. Specifically,
+            we never store ticket subjects, public customer replies, agent responses, internal
+            notes, end-user names, end-user email addresses, phone numbers, agent display names,
+            raw attachment binaries, screenshots, PDF files, or Zendesk attachment download URLs.
+            All such content exists exclusively in volatile application memory for the duration of
+            an active evaluation request and is immediately discarded once scoring completes.
           </p>
 
-          <h2>5. Security controls</h2>
+          <h2>3. Ephemeral in-memory attachment processing and PII redaction</h2>
+          <p>
+            When an evaluated ticket contains eligible image or PDF attachments (capped at up to
+            four attachments per ticket and subject to strict byte-size limits), RubricCheck QA
+            retrieves the attachment bytes over TLS through your authorized Zendesk OAuth 2.0
+            connection directly into volatile application memory. Our multimodal PII detection
+            engine classifies whether sensitive data (such as payment card numbers, government
+            identification numbers, Social Security numbers, or exposed API keys) is visible in the
+            document and immediately releases the memory buffer when the request finishes. Files are
+            never written to local disk, temporary file systems, cloud storage buckets, or logs.
+          </p>
+          <p>
+            Permanent removal of sensitive attachments takes place exclusively within your Zendesk
+            instance through Zendesk's official Attachment Redaction API under two distinct control
+            modes:
+          </p>
           <ul>
-            <li>All network traffic is encrypted in transit over TLS 1.2+ (HTTPS).</li>
             <li>
-              Zendesk OAuth 2.0 tokens and webhook signing secrets are encrypted at rest with
-              <strong>AES-256-GCM</strong> and unique per-record initialization vectors.
+              <strong>Manual 1-click redaction (default on all plans):</strong> when an attachment
+              is flagged, RubricCheck QA surfaces an alert in the Ticket Sidebar and Workspace
+              Overview. Permanent deletion runs only when an authorized Zendesk user explicitly
+              confirms irreversible redaction through a two-step confirmation prompt.
             </li>
             <li>
-              Zendesk App Framework iframes authenticate via Zendesk RS256 signedUrls JWTs verified
-              against Zendesk's public key.
+              <strong>Opt-in Auto-Redact (Growth and Scale plans):</strong> automated attachment
+              redaction is disabled by default for every workspace. It activates only if a workspace
+              administrator explicitly enables it after confirming irreversible deletion terms, and
+              triggers solely when both detection probability and confidence scores meet or exceed
+              0.95 (95%).
+            </li>
+          </ul>
+
+          <h2>4. Automated AI evaluation and zero model training</h2>
+          <p>
+            To evaluate ticket quality against your rubrics and detect visual PII in attachments,
+            ticket transcripts (capped at a hard safety ceiling of 35,000 characters) and transient
+            attachment bytes are processed ephemerally by our isolated enterprise AI evaluation
+            engine. We maintain strict contractual zero-training and zero-retention terms with our
+            enterprise inference provider so that customer prompts, ticket conversations, rubrics,
+            and attachments are never stored by inference providers and are never used to train,
+            fine-tune, or improve any AI or large language model.
+          </p>
+
+          <h2>5. Technical and organizational security controls</h2>
+          <p>
+            Lu Flow implements defense-in-depth safeguards appropriate to the sensitivity of B2B
+            support operations:
+          </p>
+          <ul>
+            <li>
+              <strong>Encryption in transit and at rest:</strong> all external and internal network
+              communications are encrypted over TLS 1.2 or higher (HTTPS). OAuth tokens and webhook
+              signing secrets are encrypted at rest with AES-256-GCM using unique per-record
+              initialization vectors.
             </li>
             <li>
-              OAuth tokens refresh automatically under atomic transaction locks to comply with
-              Zendesk's expiring-token rotation model.
+              <strong>Zendesk OAuth 2.0 and expiring token rotation:</strong> the Service requests
+              only minimal operational scopes required to read tickets, apply QA tags, register
+              webhooks, and invoke attachment redaction. Expiring access tokens and rotating refresh
+              tokens are synchronized under atomic transaction locks to prevent token races or
+              unintended exposure.
+            </li>
+            <li>
+              <strong>Signed app authentication and webhook verification:</strong> embedded Zendesk
+              app views authenticate via Zendesk RS256 signed URL JWTs verified against Zendesk's
+              public keys. Incoming ticket-solved webhooks are authenticated via per-tenant HMAC
+              signatures and protected by per-tenant rate limits.
+            </li>
+            <li>
+              <strong>Strict tenant isolation:</strong> every API query, rubric configuration,
+              monthly quota counter, and evaluation log is scoped to an authenticated tenant
+              identifier derived from verified session claims.
             </li>
           </ul>
 
           <h2>6. Sub-processors</h2>
-          <div class="table-wrap" style="margin: 20px 0 28px;">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Sub-processor</th>
-                  <th>Role</th>
-                  <th>Data handled</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>Google Cloud (Google LLC)</td>
-                  <td>Cloud application hosting and metadata storage</td>
-                  <td>Encrypted OAuth tokens, rubrics, and data-minimized score/ID metadata</td>
-                </tr>
-                <tr>
-                  <td>Google LLC</td>
-                  <td>Isolated enterprise AI processing (zero retention, zero training)</td>
-                  <td>Ephemeral transcript text and attachment bytes processed strictly in memory</td>
-                </tr>
-                <tr>
-                  <td>Paddle.com Market Limited</td>
-                  <td>Merchant of Record and billing portal</td>
-                  <td>Subscription billing, invoicing, payment details, and tax/VAT compliance</td>
-                </tr>
-                <tr>
-                  <td>Cloudflare, Inc.</td>
-                  <td>Static site delivery and DNS</td>
-                  <td>Public documentation hosting (luflow.dev)</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <h2>7. Data retention and deletion (GDPR / CCPA)</h2>
           <p>
-            We retain tenant configuration and data-minimized score metadata only while your
-            workspace maintains an active installation. You can revoke Zendesk OAuth access at any
-            time in Zendesk Admin Center or request complete workspace deletion (rubrics, encrypted
-            tokens, evaluation scores, and PII alert records) by emailing
-            <a href="mailto:support@luflow.dev">support@luflow.dev</a> from a workspace admin email.
-            Verified requests are completed within 14 days (or sooner where required by law).
+            Lu Flow relies on a minimal, carefully vetted set of enterprise sub-processors solely to
+            deliver application hosting, isolated AI processing, subscription billing, and public
+            documentation delivery. We do not sell customer data or share workspace information with
+            advertising networks or data brokers.
+          </p>
+          <p>
+            <strong>Google Cloud (Google LLC):</strong> provides isolated cloud application
+            hosting and encrypted database storage for workspace configurations, encrypted Zendesk
+            OAuth credentials, rubric definitions, and data-minimized numeric evaluation metadata.
+          </p>
+          <p>
+            <strong>Google LLC:</strong> provides isolated enterprise AI processing under
+            contractual zero-training and zero-retention data terms for ephemeral in-memory rubric
+            evaluation and multimodal PII classification.
+          </p>
+          <p>
+            <strong>Paddle.com Market Limited:</strong> serves as our Merchant of Record and
+            self-serve billing portal for optional paid subscriptions, handling checkout payment
+            processing, invoicing, global sales tax and VAT compliance, and billing records. Lu Flow
+            never receives or stores full credit card numbers.
+          </p>
+          <p>
+            <strong>Cloudflare, Inc.:</strong> provides DNS routing and static content delivery for
+            our public product documentation and legal pages hosted under luflow.dev. Cloudflare
+            does not process Zendesk ticket content or workspace API traffic.
           </p>
 
-          <h2>8. Policy updates</h2>
+          <h2>7. Data retention, deletion, and international privacy rights (GDPR / CCPA)</h2>
           <p>
-            Material updates to this Privacy Policy will be published at
+            Because RubricCheck QA does not persist ticket text or attachment files, there is zero
+            long-term retention of customer conversation content. Operational workspace metadata
+            (rubrics, encrypted credentials, numeric score logs, and PII alert identifiers) is
+            retained only for the duration of your active installation to provide historical QA
+            reporting and CSV exports.
+          </p>
+          <p>
+            Workspace administrators may revoke Zendesk OAuth access at any time from Zendesk Admin
+            Center, immediately terminating all API access. Under the EU/UK General Data Protection
+            Regulation (GDPR), the California Consumer Privacy Act (CCPA/CPRA), and applicable data
+            protection laws, authorized workspace administrators may request access to, export of,
+            or permanent deletion of all stored workspace metadata by emailing
+            <a href="mailto:support@luflow.dev">support@luflow.dev</a> from a verified administrator
+            email address. Verified deletion requests are completed within 14 calendar days (or
+            sooner where required by law), permanently purging all rubrics, encrypted tokens,
+            evaluation scores, and alert logs for the specified Zendesk subdomain.
+          </p>
+          <p>
+            Where operational metadata is processed across borders (for example, between the
+            European Economic Area, the United Kingdom, and the United States), Lu Flow relies on
+            recognized transfer mechanisms maintained by our enterprise sub-processors, including
+            Standard Contractual Clauses (SCCs) and applicable data privacy frameworks.
+          </p>
+
+          <h2>8. Changes to this policy and contact information</h2>
+          <p>
+            We may update this Privacy Policy periodically to reflect legal, regulatory, or
+            architectural changes. Any material update will be posted at
             <a href="https://luflow.dev/rubriccheck/privacy.html">https://luflow.dev/rubriccheck/privacy.html</a>
-            with an updated effective date.
+            with a revised effective date at the top of the document. If you have questions about
+            this Privacy Policy or our data protection practices, contact Lu Flow at
+            <a href="mailto:support@luflow.dev">support@luflow.dev</a>.
           </p>
         </div>
       </article>

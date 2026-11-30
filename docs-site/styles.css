@@ -1057,6 +1057,14 @@ summary:focus-visible {
   margin-top: 0;
 }
 
+.prose h3 {
+  margin: 26px 0 8px;
+  font-size: var(--text-body);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
 .prose p,
 .prose li {
   font-size: var(--text-body);
