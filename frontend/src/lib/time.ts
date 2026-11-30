@@ -12,3 +12,8 @@ export function formatRelativeTime(iso: string | null | undefined): string {
   if (diffDay < 7) return `${diffDay}d ago`;
   return new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
+
+export function formatEvaluatedLabel(iso: string | null | undefined): string {
+  const rel = formatRelativeTime(iso);
+  return rel === 'Just now' ? 'Evaluated just now' : `Evaluated ${rel}`;
+}

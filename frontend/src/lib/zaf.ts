@@ -82,13 +82,18 @@ export async function initZafBridge(fallbackTicketId = '10482'): Promise<ZafCont
         // Fallback to URL query param
       }
 
+      let lastHeight = 0;
+
       return {
         inZendesk: true,
         ticketId,
         ticketSubject,
         colorScheme: detectedScheme,
         resize: (h: number) => {
-          void client.invoke('resize', { width: '100%', height: `${Math.max(300, h)}px` });
+          const next = Math.ceil(Math.max(120, h));
+          if (Math.abs(next - lastHeight) < 1) return;
+          lastHeight = next;
+          void client.invoke('resize', { width: '100%', height: `${next}px` });
         },
         onColorSchemeChange: (cb) => {
           if (!client.on) return () => {};

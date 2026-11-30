@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiClient } from './lib/api';
 import {
   applyColorSchemeToDocument,
@@ -46,6 +46,7 @@ export function App() {
   const [dashTab, setDashTab] = useState<DashTab>(initial.tab);
   const [colorScheme, setColorScheme] = useState<ColorScheme>(() => readInitialColorScheme());
   const [inZendesk, setInZendesk] = useState(false);
+  const [zafReady, setZafReady] = useState(!initial.hidePreviewBar);
   const [ticketId, setTicketId] = useState(initial.ticketId);
   const [subdomain, setSubdomain] = useState(initial.subdomain);
   const [oauthConnected, setOauthConnected] = useState(false);
@@ -54,10 +55,23 @@ export function App() {
   );
   const [bootError, setBootError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const zafResizeRef = useRef<(heightPx: number) => void>(() => {});
+
+  const handleSidebarResize = useCallback((heightPx: number) => {
+    zafResizeRef.current(heightPx);
+  }, []);
 
   useEffect(() => {
     applyColorSchemeToDocument(colorScheme);
   }, [colorScheme]);
+
+  useEffect(() => {
+    const isEmbeddedSidebar = view === 'sidebar' && (inZendesk || initial.hidePreviewBar);
+    document.documentElement.classList.toggle('zaf-sidebar-mode', isEmbeddedSidebar);
+    return () => {
+      document.documentElement.classList.remove('zaf-sidebar-mode');
+    };
+  }, [view, inZendesk, initial.hidePreviewBar]);
 
   function notify(msg: string) {
     setToast(msg);
@@ -72,6 +86,7 @@ export function App() {
       const bridge = await initZafBridge(initial.ticketId);
       if (!active) return;
 
+      zafResizeRef.current = bridge.resize;
       setInZendesk(bridge.inZendesk);
       setTicketId(bridge.ticketId);
       setColorScheme(bridge.colorScheme);
@@ -105,8 +120,8 @@ export function App() {
         // Handled cleanly inside individual views
       }
 
-      if (bridge.inZendesk && initial.view === 'sidebar') {
-        bridge.resize(580);
+      if (active) {
+        setZafReady(true);
       }
     }
 
@@ -126,7 +141,7 @@ export function App() {
     );
   }
 
-  if (!api) {
+  if (!api || !zafReady) {
     return (
       <div style={{ padding: 18 }}>
         <div className="skeleton" style={{ height: 22, width: '52%', marginBottom: 12 }} />
@@ -179,7 +194,9 @@ export function App() {
           ticketId={ticketId}
           subdomain={subdomain}
           oauthConnected={oauthConnected}
+          inZendesk={inZendesk || initial.hidePreviewBar}
           standaloneFrame={showPreviewBar}
+          onResize={handleSidebarResize}
           onOpenDashboard={(targetTab) => {
             if (targetTab) setDashTab(targetTab);
             setView('dashboard');

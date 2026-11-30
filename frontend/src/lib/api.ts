@@ -90,17 +90,23 @@ export class ApiClient {
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const res = await fetch(path, {
-      ...init,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
-        ...(init.headers ?? {}),
-      },
-    });
+    let res: Response;
+    try {
+      res = await fetch(path, {
+        ...init,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+          ...(init.headers ?? {}),
+        },
+      });
+    } catch {
+      throw new Error('Unable to reach the service right now. Please check your connection and try again.');
+    }
+
     if (!res.ok) {
       const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errBody.error || `Request failed (${res.status})`);
+      throw new Error(errBody.error || 'Request could not be completed. Please try again.');
     }
     return (await res.json()) as T;
   }
@@ -146,13 +152,13 @@ export class ApiClient {
   }
 
   simulateTicket(payload: {
-    ticketId: string;
-    assigneeId: string;
+    ticketId?: string;
+    assigneeId?: string;
     lastCommentId?: string;
     brandId?: string;
     groupId?: string;
     tags?: string[];
-    transcriptText: string;
+    transcriptText?: string;
     rubricId?: string;
     attachments: Array<{
       attachmentId: string;
@@ -223,9 +229,14 @@ export class ApiClient {
   }
 
   async downloadCsv(): Promise<string> {
-    const res = await fetch('/api/dashboard/export.csv', {
-      headers: { Authorization: `Bearer ${this.token}` },
-    });
+    let res: Response;
+    try {
+      res = await fetch('/api/dashboard/export.csv', {
+        headers: { Authorization: `Bearer ${this.token}` },
+      });
+    } catch {
+      throw new Error('Unable to reach the service right now. Please try again.');
+    }
     if (!res.ok) {
       const err = (await res.json().catch(() => ({}))) as { error?: string };
       throw new Error(err.error || 'CSV export failed');

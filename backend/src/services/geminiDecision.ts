@@ -8,6 +8,7 @@ import {
 } from '@rubriccheck/shared';
 import type { AppConfig } from '../config.js';
 import type { Repository } from '../db/repository.js';
+import { hasValidMediaMagicBytes, normalizeMimeType } from '../utils/media.js';
 
 export interface InMemoryAttachment {
   attachmentId: string;
@@ -59,8 +60,155 @@ type ContentBlock =
   | { type: 'document'; data: string; mime_type: 'application/pdf' };
 
 const DECISIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/decisions';
+const INTERACTIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 export const MAX_TRANSCRIPT_CHARS = 35_000;
 const ALERT_THROTTLE_WINDOW_MS = 60 * 60 * 1000; // Max 1 alert per hour
+
+/**
+ * Dynamically builds the top-level JSON Schema required by Google's Interactions API
+ * (`response_mime_type: "application/json"` + `response_format`) for `gemini-3.5-flash-lite`.
+ */
+export function buildFallbackResponseSchema(
+  questions: Record<string, DecisionQuestion>,
+): Record<string, unknown> {
+  const answerProps: Record<string, unknown> = {};
+  const requiredKeys: string[] = [];
+
+  for (const [key, q] of Object.entries(questions)) {
+    requiredKeys.push(key);
+    if (q.type === 'noul') {
+      answerProps[key] = {
+        type: 'object',
+        properties: {
+          type: { type: 'string', enum: ['noul'] },
+          noul: { type: 'number' },
+          confidence: { type: 'number' },
+        },
+        required: ['type', 'noul', 'confidence'],
+      };
+    } else if (q.type === 'score') {
+      answerProps[key] = {
+        type: 'object',
+        properties: {
+          type: { type: 'string', enum: ['score'] },
+          score: { type: 'number' },
+          confidence: { type: 'number' },
+        },
+        required: ['type', 'score', 'confidence'],
+      };
+    } else {
+      answerProps[key] = {
+        type: 'object',
+        properties: {
+          type: { type: 'string', enum: ['choice'] },
+          choice: { type: 'string', enum: Object.keys(q.criteria) },
+          confidence: { type: 'number' },
+        },
+        required: ['type', 'choice', 'confidence'],
+      };
+    }
+  }
+
+  return {
+    type: 'object',
+    properties: {
+      answers: {
+        type: 'object',
+        properties: answerProps,
+        required: requiredKeys,
+      },
+    },
+    required: ['answers'],
+  };
+}
+
+export function buildFallbackRequestBody(
+  model: string,
+  transcriptText: string,
+  attachments: InMemoryAttachment[],
+  questions: Record<string, DecisionQuestion>,
+): Record<string, unknown> {
+  const prompt = [
+    'Return ONLY valid JSON matching {"answers": { ... }} for every question key.',
+    'For type="noul": {"type":"noul","noul":0.01..0.99,"confidence":0..1}.',
+    'For type="score": {"type":"score","score":0..(levels-1),"confidence":0..1}.',
+    'For type="choice": {"type":"choice","choice":"<key>","confidence":0..1}.',
+    `Questions JSON:\n${JSON.stringify(questions)}`,
+    `\nTicket Context:\n${transcriptText.slice(0, MAX_TRANSCRIPT_CHARS)}`,
+  ].join('\n');
+
+  const input: Array<Record<string, unknown>> = [{ type: 'text', text: prompt }];
+  for (const att of attachments.slice(0, 4)) {
+    const mime = normalizeMimeType(att.mimeType);
+    if (!hasValidMediaMagicBytes(att.bytes, mime)) continue;
+    if (mime === 'application/pdf') {
+      input.push({
+        type: 'document',
+        data: att.bytes.toString('base64'),
+        mime_type: 'application/pdf',
+      });
+    } else if (mime.startsWith('image/')) {
+      input.push({
+        type: 'image',
+        data: att.bytes.toString('base64'),
+        mime_type: mime,
+      });
+    }
+  }
+
+  return {
+    model,
+    store: false,
+    input,
+    response_mime_type: 'application/json',
+    response_format: buildFallbackResponseSchema(questions),
+    generation_config: { temperature: 0 },
+  };
+}
+
+function clampUnit(n: unknown, fallback = 0.5): number {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(1, num));
+}
+
+function normalizeFallbackAnswers(
+  rawAnswers: Record<string, unknown>,
+  questions: Record<string, DecisionQuestion>,
+): Record<string, unknown> {
+  const normalized: Record<string, unknown> = {};
+  for (const [key, q] of Object.entries(questions)) {
+    const raw = rawAnswers[key];
+    if (!raw || typeof raw !== 'object') continue;
+    const obj = raw as Record<string, unknown>;
+    if (q.type === 'noul') {
+      normalized[key] = {
+        type: 'noul',
+        noul: clampUnit(obj.noul, 0.05),
+        confidence: clampUnit(obj.confidence, 0.75),
+      };
+    } else if (q.type === 'score') {
+      const maxLevel = Math.max(1, q.criteria.length - 1);
+      const rawScore = Number(obj.score);
+      normalized[key] = {
+        type: 'score',
+        score: Number.isFinite(rawScore) ? Math.max(0, Math.min(maxLevel, rawScore)) : 0,
+        confidence: clampUnit(obj.confidence, 0.75),
+      };
+    } else {
+      const allowed = Object.keys(q.criteria);
+      const choiceVal = typeof obj.choice === 'string' && allowed.includes(obj.choice)
+        ? obj.choice
+        : allowed[0] ?? 'none';
+      normalized[key] = {
+        type: 'choice',
+        choice: choiceVal,
+        confidence: clampUnit(obj.confidence, 0.75),
+      };
+    }
+  }
+  return normalized;
+}
 
 export class GeminiDecisionEngine {
   private readonly fallbackCountsMem = new Map<string, number>();
@@ -77,6 +225,7 @@ export class GeminiDecisionEngine {
     transcriptText: string,
     attachments: InMemoryAttachment[],
     imageResolution: ImageResolution,
+    validateMagicBytes = true,
   ): ContentBlock[] {
     const blocks: ContentBlock[] = [
       {
@@ -86,7 +235,22 @@ export class GeminiDecisionEngine {
     ];
 
     for (const att of attachments) {
-      if (att.mimeType === 'application/pdf') {
+      const mime = normalizeMimeType(att.mimeType);
+      if (validateMagicBytes && !hasValidMediaMagicBytes(att.bytes, mime)) {
+        console.warn(
+          JSON.stringify({
+            severity: 'WARNING',
+            event: 'INVALID_ATTACHMENT_BYTES_SKIPPED',
+            attachmentId: att.attachmentId,
+            mimeType: mime,
+            byteLength: att.bytes.byteLength,
+            timestamp: new Date().toISOString(),
+          }),
+        );
+        continue;
+      }
+
+      if (mime === 'application/pdf') {
         blocks.push({
           type: 'text',
           text: `[Attached PDF Document: ${att.filename}]`,
@@ -96,7 +260,7 @@ export class GeminiDecisionEngine {
           data: att.bytes.toString('base64'),
           mime_type: 'application/pdf',
         });
-      } else if (att.mimeType.startsWith('image/')) {
+      } else if (mime.startsWith('image/')) {
         blocks.push({
           type: 'text',
           text: `[Attached Image/Screenshot: ${att.filename}]`,
@@ -104,7 +268,7 @@ export class GeminiDecisionEngine {
         blocks.push({
           type: 'image',
           data: att.bytes.toString('base64'),
-          mime_type: att.mimeType,
+          mime_type: mime,
           resolution: imageResolution,
         });
       }
@@ -173,22 +337,26 @@ export class GeminiDecisionEngine {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             to: payload.alertRecipient,
-            subject: `[RubricCheck QA] Emergency Gemini Fallback Triggered (${payload.errorCode})`,
+            subject: `[RubricCheck QA] Emergency Fallback Triggered (${payload.errorCode})`,
             text: `Primary model ${payload.primaryModel} failed (${payload.errorCode}). Fallback ${payload.fallbackModel} used (${payload.dailyFallbackCount}/${payload.dailyFallbackCap} daily calls). Estimated call cost: $${payload.estimatedCostUsd.toFixed(5)}.`,
             payload,
           }),
           signal: AbortSignal.timeout(5_000),
         });
       }
+      // Structured alert event watched by Google Cloud Monitoring Email Alert Policy -> ALERT_EMAIL
       console.error(
         JSON.stringify({
           severity: 'ALERT',
           event: 'FALLBACK_ALERT_DISPATCHED',
           to: payload.alertRecipient,
           throttleWindowMinutes: 60,
+          primaryModel: payload.primaryModel,
+          fallbackModel: payload.fallbackModel,
           dailyFallbackCount: payload.dailyFallbackCount,
           dailyFallbackCap: payload.dailyFallbackCap,
           errorCode: payload.errorCode,
+          estimatedCostUsd: payload.estimatedCostUsd,
           timestamp: payload.timestamp,
         }),
       );
@@ -204,11 +372,6 @@ export class GeminiDecisionEngine {
   ): Promise<DecisionExecutionResult> {
     const truncatedTranscript = transcriptText.slice(0, MAX_TRANSCRIPT_CHARS);
     const questions = buildDecisionQuestions(rubric);
-    const inputBlocks = this.buildInputBlocks(
-      truncatedTranscript,
-      attachments,
-      rubric.piiConfig.imageResolution,
-    );
 
     if (!this.config.geminiApiKey) {
       if (this.config.nodeEnv === 'production') {
@@ -216,6 +379,13 @@ export class GeminiDecisionEngine {
       }
       return this.runLocalSimulation(questions, truncatedTranscript, attachments);
     }
+
+    const inputBlocks = this.buildInputBlocks(
+      truncatedTranscript,
+      attachments,
+      rubric.piiConfig.imageResolution,
+      true,
+    );
 
     const start = Date.now();
     try {
@@ -233,12 +403,26 @@ export class GeminiDecisionEngine {
         usedFallback: false,
       };
     } catch (err) {
+      const errorCode = this.extractErrorCode(err);
+      const errorMessage = err instanceof Error ? err.message.slice(0, 400) : String(err).slice(0, 400);
+
+      // Always record exact primary failure in Cloud Run structured logs before attempting fallback
+      console.error(
+        JSON.stringify({
+          severity: 'WARNING',
+          event: 'PRIMARY_EVALUATION_FAILED',
+          primaryModel: this.config.geminiDecisionModel,
+          errorCode,
+          errorMessage,
+          attachmentCount: attachments.length,
+          allowFallback: this.config.geminiAllowFallback,
+          timestamp: new Date().toISOString(),
+        }),
+      );
+
       if (!this.config.geminiAllowFallback) {
         throw err;
       }
-
-      const errorCode = this.extractErrorCode(err);
-      const errorMessage = err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300);
 
       // Enforce daily emergency fallback ceiling to prevent runaway API spend during prolonged outages
       const daily = await this.consumeDailyFallbackQuota();
@@ -259,14 +443,18 @@ export class GeminiDecisionEngine {
         throw new FallbackCapExceededError(daily.count, daily.limit);
       }
 
-      // Emergency fallback to gemini-3.5-flash-lite with store:false
+      // Emergency fallback to gemini-3.5-flash-lite via Interactions API (store: false + strict JSON schema)
       const fallbackRes = await this.callFallbackStructuredModel(
         truncatedTranscript,
         attachments,
         questions,
       );
-      const inputTokens = fallbackRes.usage?.input_tokens ?? Math.ceil(truncatedTranscript.length / 4);
-      const outputTokens = fallbackRes.usage?.output_tokens ?? 250;
+      const inputTokens =
+        fallbackRes.usage?.total_input_tokens ??
+        fallbackRes.usage?.input_tokens ??
+        Math.ceil(truncatedTranscript.length / 4);
+      const outputTokens =
+        fallbackRes.usage?.total_output_tokens ?? fallbackRes.usage?.output_tokens ?? 250;
       const estimatedCostUsd = Number(
         ((inputTokens * 0.25) / 1_000_000 + (outputTokens * 1.5) / 1_000_000).toFixed(6),
       );
@@ -326,45 +514,20 @@ export class GeminiDecisionEngine {
     attachments: InMemoryAttachment[],
     questions: Record<string, DecisionQuestion>,
   ): Promise<DecisionApiResponse> {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/interactions`;
-    const prompt = [
-      'Return ONLY valid JSON matching {"answers": { ... }} for each question key.',
-      'For type="noul": {"type":"noul","noul":0.01..0.99,"confidence":0..1}.',
-      'For type="score": {"type":"score","score":0..(levels-1),"confidence":0..1}.',
-      'For type="choice": {"type":"choice","choice":"<key>","confidence":0..1}.',
-      `Questions JSON:\n${JSON.stringify(questions)}`,
-      `\nTicket Context:\n${transcriptText.slice(0, MAX_TRANSCRIPT_CHARS)}`,
-    ].join('\n');
+    const requestBody = buildFallbackRequestBody(
+      this.config.geminiFallbackModel,
+      transcriptText,
+      attachments,
+      questions,
+    );
 
-    const content: Array<Record<string, unknown>> = [{ type: 'text', text: prompt }];
-    for (const att of attachments.slice(0, 4)) {
-      if (att.mimeType === 'application/pdf') {
-        content.push({
-          type: 'document',
-          data: att.bytes.toString('base64'),
-          mime_type: 'application/pdf',
-        });
-      } else if (att.mimeType.startsWith('image/')) {
-        content.push({
-          type: 'image',
-          data: att.bytes.toString('base64'),
-          mime_type: att.mimeType,
-        });
-      }
-    }
-
-    const res = await this.fetchImpl(endpoint, {
+    const res = await this.fetchImpl(INTERACTIONS_ENDPOINT, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': this.config.geminiApiKey,
       },
-      body: JSON.stringify({
-        model: this.config.geminiFallbackModel,
-        store: false,
-        input: content,
-        generation_config: { response_mime_type: 'application/json', temperature: 0 },
-      }),
+      body: JSON.stringify(requestBody),
       signal: AbortSignal.timeout(25_000),
     });
 
@@ -375,25 +538,49 @@ export class GeminiDecisionEngine {
 
     const data = (await res.json()) as {
       output_text?: string;
-      steps?: Array<{ type: string; content?: Array<{ type: string; text?: string }> }>;
-      usage?: { input_tokens?: number; output_tokens?: number };
+      outputs?: Array<{ type?: string; text?: string }>;
+      steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+      usage?: {
+        input_tokens?: number;
+        total_input_tokens?: number;
+        output_tokens?: number;
+        total_output_tokens?: number;
+      };
     };
-    const text =
+
+    const rawText =
       data.output_text ??
       data.steps
         ?.filter((s) => s.type === 'model_output')
         .flatMap((s) => s.content ?? [])
-        .find((c) => c.type === 'text')?.text;
+        .find((c) => c.type === 'text' && typeof c.text === 'string')?.text ??
+      data.outputs?.find((o) => o.type === 'text' && typeof o.text === 'string')?.text ??
+      data.steps
+        ?.flatMap((s) => s.content ?? [])
+        .find((c) => typeof c.text === 'string' && c.text.trim().includes('{'))?.text;
 
-    if (!text) {
+    if (!rawText) {
       throw new Error('Gemini fallback returned empty output');
     }
-    const parsed = JSON.parse(text);
+
+    const cleanedText = rawText
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+
+    const parsed = JSON.parse(cleanedText) as { answers?: Record<string, unknown> } & Record<string, unknown>;
+    const rawAnswers =
+      parsed.answers && typeof parsed.answers === 'object' ? parsed.answers : parsed;
+    const answers = normalizeFallbackAnswers(rawAnswers, questions);
+
     return DecisionApiResponseSchema.parse({
-      answers: parsed.answers ?? parsed,
+      answers,
       usage: {
-        input_tokens: data.usage?.input_tokens ?? 0,
-        output_tokens: data.usage?.output_tokens ?? 0,
+        input_tokens: data.usage?.total_input_tokens ?? data.usage?.input_tokens ?? 0,
+        total_input_tokens: data.usage?.total_input_tokens ?? data.usage?.input_tokens ?? 0,
+        output_tokens: data.usage?.total_output_tokens ?? data.usage?.output_tokens ?? 0,
+        total_output_tokens: data.usage?.total_output_tokens ?? data.usage?.output_tokens ?? 0,
       },
     });
   }

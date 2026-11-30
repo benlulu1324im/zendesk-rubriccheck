@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { PII_CATEGORY_META, type PlanTier } from '@rubriccheck/shared';
 import type { ApiClient, EvaluationDTO, PiiFindingDTO } from '../lib/api';
-import { formatRelativeTime } from '../lib/time';
+import { buildManualScanSample } from '../lib/samples';
+import { formatEvaluatedLabel } from '../lib/time';
 import type { DashTab } from './Dashboard';
 import {
-  BrandMark,
   CheckIcon,
   ChevronIcon,
   ExternalIcon,
@@ -19,7 +19,9 @@ interface Props {
   ticketId: string;
   subdomain: string;
   oauthConnected: boolean;
+  inZendesk?: boolean;
   standaloneFrame?: boolean;
+  onResize?: (heightPx: number) => void;
   onOpenDashboard: (tab?: DashTab) => void;
   onNotify: (msg: string) => void;
 }
@@ -29,10 +31,13 @@ export function TicketSidebar({
   ticketId,
   subdomain,
   oauthConnected,
+  inZendesk = false,
   standaloneFrame = false,
+  onResize,
   onOpenDashboard,
   onNotify,
 }: Props) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const [evaluation, setEvaluation] = useState<EvaluationDTO | null>(null);
   const [findings, setFindings] = useState<PiiFindingDTO[]>([]);
   const [quota, setQuota] = useState<{ used: number; limit: number; planTier: PlanTier }>({
@@ -48,31 +53,88 @@ export function TicketSidebar({
   const [busyFindingId, setBusyFindingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  async function loadTicketState() {
-    setLoading(true);
-    setError(null);
-    setWasCached(false);
-    try {
-      const data = await api.getTicketEvaluation(ticketId);
-      setEvaluation(data.evaluation);
-      setFindings(data.piiFindings);
-      setQuota(data.quota);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setLoading(false);
+  const syncHeight = useCallback(() => {
+    if (!onResize) return;
+    const el = rootRef.current;
+    if (!el) return;
+    const measured = Math.ceil(el.getBoundingClientRect().height);
+    if (measured > 0) {
+      onResize(measured + 2);
     }
-  }
+  }, [onResize]);
+
+  // Continuously keep ZAF iframe height matched to rendered content (zero internal scrollbars)
+  useEffect(() => {
+    if (!onResize) return;
+    const el = rootRef.current;
+    if (!el) return;
+
+    let rafId = 0;
+    const scheduleSync = () => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(syncHeight);
+    };
+
+    scheduleSync();
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null;
+    resizeObserver?.observe(el);
+
+    const mutationObserver =
+      typeof MutationObserver !== 'undefined' ? new MutationObserver(scheduleSync) : null;
+    mutationObserver?.observe(el, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      characterData: true,
+    });
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    };
+  }, [onResize, syncHeight, inZendesk]);
+
+  // Also trigger explicit post-render sync on interactive state transitions
+  useEffect(() => {
+    const rafId = requestAnimationFrame(syncHeight);
+    return () => cancelAnimationFrame(rafId);
+  }, [loading, scanning, evaluation, findings, expandedCriterionId, confirmingId, error, syncHeight]);
 
   useEffect(() => {
+    let cancelled = false;
+
+    async function loadTicketState() {
+      setLoading(true);
+      setError(null);
+      setWasCached(false);
+      try {
+        const data = await api.getTicketEvaluation(ticketId);
+        if (cancelled) return;
+        setEvaluation(data.evaluation);
+        setFindings(data.piiFindings);
+        setQuota(data.quota);
+      } catch (err) {
+        if (!cancelled) setError((err as Error).message);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
     void loadTicketState();
-  }, [ticketId]);
+    return () => {
+      cancelled = true;
+    };
+  }, [api, ticketId]);
 
   async function handleScan(mode: 'live' | 'demo-pii' | 'demo-clean' = 'live') {
     setScanning(true);
     setError(null);
+    const isZendeskTicket = /^\d+$/.test(ticketId);
     try {
-      if (mode === 'live' && oauthConnected) {
+      if (mode === 'live' && oauthConnected && isZendeskTicket) {
         const res = await api.evaluateTicket(ticketId);
         setEvaluation(res.evaluation);
         setFindings(res.piiFindings);
@@ -86,21 +148,20 @@ export function TicketSidebar({
           );
         }
       } else {
-        const isPii = mode !== 'demo-clean';
+        const sample = buildManualScanSample(mode === 'demo-clean' ? 'clean-ticket' : 'payment-card');
         const res = await api.simulateTicket({
           ticketId,
-          assigneeId: 'agent_demo_1',
+          assigneeId: 'unassigned',
           lastCommentId: `cmt_${Date.now()}`,
-          transcriptText: isPii
-            ? 'Customer: Hi, I was billed twice today. Here is a screenshot of my Visa credit card 4532-1190-8821-4242 and receipt.\nAgent: Hi there! Thanks for reaching out. I located the duplicate charge on invoice #8821 and issued a full refund back to your card (3-5 business days). Please avoid sending full card photos for your security.'
-            : 'Customer: Can I add 3 more team members to my Starter workspace?\nAgent: Happy to help! Yes, all plans include unlimited seats. Go to Settings > Team > Invite Members, and your new teammates will get instant access. Let me know if you need anything else.',
-          attachments: isPii
+          transcriptText: sample.transcript,
+          attachments: sample.file
             ? [
                 {
-                  attachmentId: `att_${ticketId}_card`,
-                  commentId: `cmt_${ticketId}_1`,
-                  filename: 'customer_visa_card_photo.png',
-                  mimeType: 'image/png',
+                  attachmentId: `att_${ticketId}_sample`,
+                  commentId: '0',
+                  filename: sample.file.filename,
+                  mimeType: sample.file.mimeType,
+                  base64Data: sample.file.base64Data,
                 },
               ]
             : [],
@@ -141,6 +202,7 @@ export function TicketSidebar({
 
   async function handleDismiss(findingId: string) {
     setBusyFindingId(findingId);
+    setError(null);
     try {
       const res = await api.dismissFinding(findingId);
       setFindings((prev) => prev.map((f) => (f.id === findingId ? res.finding : f)));
@@ -175,18 +237,17 @@ export function TicketSidebar({
 
   return (
     <div
-      className={`sidebar-shell ${standaloneFrame ? 'standalone-frame' : ''}`}
+      ref={rootRef}
+      className={`sidebar-shell ${inZendesk ? 'zaf-embed' : ''} ${
+        standaloneFrame ? 'standalone-frame' : ''
+      }`}
       role="region"
       aria-label="RubricCheck QA Ticket Sidebar"
     >
       <header className="sb-header">
-        <div className="sb-brand">
-          <BrandMark size={20} />
-          <div style={{ minWidth: 0 }}>
-            <div className="sb-title">RubricCheck QA</div>
-            <div className="sb-ticket-meta mono">#{ticketId}</div>
-          </div>
-        </div>
+        <span className="sb-ticket-pill">
+          Ticket <strong className="mono">#{ticketId}</strong>
+        </span>
         <button
           type="button"
           className="btn btn-ghost btn-xs"
@@ -225,9 +286,7 @@ export function TicketSidebar({
               <section className="sb-pii-alert" aria-live="polite">
                 <div className="sb-pii-alert-head">
                   <ShieldAlertIcon size={15} />
-                  <span>
-                    PII detected ({openFindings.length})
-                  </span>
+                  <span>PII detected ({openFindings.length})</span>
                 </div>
 
                 {openFindings.map((finding) => {
@@ -355,10 +414,8 @@ export function TicketSidebar({
 
                   <div className="sb-meta-line">
                     <span className="num">
-                      {wasCached
-                        ? 'Cached'
-                        : `Evaluated ${formatRelativeTime(evaluation.evaluatedAt)}`}{' '}
-                      · {evaluation.attachmentCount} attachment
+                      {wasCached ? 'Cached' : formatEvaluatedLabel(evaluation.evaluatedAt)} ·{' '}
+                      {evaluation.attachmentCount} attachment
                       {evaluation.attachmentCount === 1 ? '' : 's'}
                     </span>
                     {wasCached && <span className="badge badge-neutral">0 quota</span>}
@@ -376,7 +433,9 @@ export function TicketSidebar({
                           <ShieldCheckIcon size={15} />
                         )}
                         {redactedFindings.length > 0
-                          ? `${redactedFindings.length} attachment${redactedFindings.length > 1 ? 's' : ''} redacted`
+                          ? `${redactedFindings.length} attachment${
+                              redactedFindings.length > 1 ? 's' : ''
+                            } redacted`
                           : 'No PII detected'}
                       </span>
                       <span style={{ fontSize: 11.5, color: 'var(--zd-fg-muted)' }}>

@@ -11,9 +11,8 @@ import { z } from 'zod';
 import type { AppConfig } from './config.js';
 import type { Repository, TenantRecord } from './db/repository.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
-import { EvaluationOrchestrator, QuotaExceededError } from './services/evaluationOrchestrator.js';
+import { EvaluationOrchestrator } from './services/evaluationOrchestrator.js';
 import {
-  FallbackCapExceededError,
   GeminiDecisionEngine,
   type FallbackAlertDispatcher,
   type InMemoryAttachment,
@@ -28,6 +27,19 @@ import {
   verifyHs256Jwt,
   verifyZendeskWebhookSignature,
 } from './utils/crypto.js';
+import {
+  AppUserError,
+  buildSanitizedErrorResponse,
+  generateRequestId,
+  logStructuredError,
+} from './utils/errorSanitizer.js';
+import {
+  MAX_MANUAL_ATTACHMENT_BYTES,
+  SUPPORTED_MANUAL_MEDIA_MIMES,
+  decodeBase64Payload,
+  hasValidMediaMagicBytes,
+  normalizeMimeType,
+} from './utils/media.js';
 
 export interface SessionClaims extends Record<string, unknown> {
   tenantId: string;
@@ -46,27 +58,35 @@ export interface AppDependencies {
   fallbackAlertDispatcher?: FallbackAlertDispatcher;
 }
 
-const SimulateRequestSchema = z.object({
-  ticketId: z.string().min(1).max(32),
-  assigneeId: z.string().min(1).max(64).default('agent_sim_1'),
-  brandId: z.string().max(32).optional(),
-  groupId: z.string().max(32).optional(),
-  lastCommentId: z.string().min(1).max(64).default('sim_cmt_1'),
-  tags: z.array(z.string().max(64)).max(50).default([]),
-  transcriptText: z.string().min(5).max(50_000),
-  rubricId: z.string().optional(),
-  attachments: z
-    .array(
-      z.object({
-        attachmentId: z.string().min(1),
-        commentId: z.string().default('1001'),
-        filename: z.string().min(1),
-        mimeType: z.string().default('image/png'),
-        base64Data: z.string().optional(),
-      }),
-    )
-    .default([]),
-});
+const SimulateRequestSchema = z
+  .object({
+    ticketId: z.string().trim().max(32).optional(),
+    assigneeId: z.string().trim().max(64).optional(),
+    brandId: z.string().max(32).optional(),
+    groupId: z.string().max(32).optional(),
+    lastCommentId: z.string().min(1).max(64).default('sim_cmt_1'),
+    tags: z.array(z.string().max(64)).max(50).default([]),
+    transcriptText: z.string().max(50_000).default(''),
+    rubricId: z.string().optional(),
+    attachments: z
+      .array(
+        z.object({
+          attachmentId: z.string().min(1),
+          commentId: z.string().default('1001'),
+          filename: z.string().min(1).max(200),
+          mimeType: z.string().default('image/png'),
+          base64Data: z.string().optional(),
+        }),
+      )
+      .max(4)
+      .default([]),
+  })
+  .refine(
+    (data) => data.transcriptText.trim().length >= 5 || data.attachments.length > 0,
+    {
+      message: 'Add a conversation transcript (at least 5 characters) or attach an image/PDF to scan.',
+    },
+  );
 
 export function createApp(deps: AppDependencies) {
   const { config, repo } = deps;
@@ -79,6 +99,17 @@ export function createApp(deps: AppDependencies) {
   const orchestrator = new EvaluationOrchestrator(repo, gemini, zendesk);
 
   const app = new Hono();
+
+  // Global error sanitization — guarantees zero raw upstream API errors, stack traces, or internal terms ever reach clients
+  app.onError((err, c) => {
+    const requestId = generateRequestId();
+    const res = buildSanitizedErrorResponse(err, {
+      requestId,
+      route: c.req.path,
+      fallbackMessage: 'Something went wrong while processing your request. Please try again.',
+    });
+    return c.json(res.body, res.status);
+  });
 
   app.use(
     '/api/*',
@@ -196,7 +227,13 @@ export function createApp(deps: AppDependencies) {
       const targetUrl = `${config.frontendUrl}/?${redirectParams.toString()}#session=${encodeURIComponent(sessionToken)}`;
       return c.redirect(targetUrl, 302);
     } catch (err) {
-      return c.text(`Unauthorized ZAF request: ${(err as Error).message}`, 401);
+      logStructuredError({
+        requestId: generateRequestId(),
+        route: `/zaf/${view}`,
+        status: 401,
+        err,
+      });
+      return c.text('Unable to verify Zendesk app session. Please reload the page.', 401);
     }
   }
 
@@ -274,7 +311,14 @@ export function createApp(deps: AppDependencies) {
       try {
         await zendesk.provisionEventWebhook(refreshedTenant);
       } catch (whErr) {
-        webhookNote = `connected_webhook_pending: ${(whErr as Error).message}`;
+        logStructuredError({
+          requestId: generateRequestId(),
+          route: '/oauth/zendesk/callback',
+          status: 500,
+          err: whErr,
+          tenantSubdomain: verifiedState.subdomain,
+        });
+        webhookNote = 'connected (webhook setup pending)';
       }
 
       return c.html(
@@ -286,7 +330,13 @@ export function createApp(deps: AppDependencies) {
         </body></html>`,
       );
     } catch (err) {
-      return c.text(`OAuth callback failed: ${(err as Error).message}`, 400);
+      logStructuredError({
+        requestId: generateRequestId(),
+        route: '/oauth/zendesk/callback',
+        status: 400,
+        err,
+      });
+      return c.text('Zendesk authorization could not be completed. Please try connecting again.', 400);
     }
   });
 
@@ -459,49 +509,114 @@ export function createApp(deps: AppDependencies) {
       return c.json(
         {
           error:
-            'Zendesk Global OAuth is not connected yet. Connect Zendesk in Settings or use Simulate Scan in dev mode.',
+            'Zendesk workspace is not connected yet. Connect Zendesk in Billing to enable live ticket scans.',
         },
         409,
       );
     } catch (err) {
-      if (err instanceof QuotaExceededError) {
-        return c.json({ error: err.message, code: 'QUOTA_EXCEEDED' }, 402);
-      }
-      if (err instanceof FallbackCapExceededError) {
-        return c.json({ error: err.message, code: 'FALLBACK_CAP_EXCEEDED' }, 503);
-      }
-      return c.json({ error: (err as Error).message }, 500);
+      const res = buildSanitizedErrorResponse(err, {
+        requestId: generateRequestId(),
+        route: '/api/tickets/:ticketId/evaluate',
+        fallbackMessage: 'Scan could not be completed right now. Please try again.',
+        tenantSubdomain: auth.tenant.zendeskSubdomain,
+      });
+      return c.json(res.body, res.status);
     }
   });
 
-  // Sandbox / Demo Multimodal Evaluation Endpoint (accepts synthetic ticket + base64 image/PDF in RAM)
+  // On-demand Multimodal Manual Scan Endpoint (accepts transcript and/or real base64 image/PDF in RAM)
   app.post('/api/tickets/simulate', async (c) => {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
     const parsed = SimulateRequestSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
-      return c.json({ error: 'Invalid simulation payload', details: parsed.error.flatten() }, 400);
+      const firstIssue = parsed.error.issues[0]?.message;
+      return c.json(
+        {
+          error:
+            firstIssue ||
+            'Add a conversation transcript or attach a valid PNG, JPG, WebP, or PDF file.',
+        },
+        400,
+      );
     }
 
-    const attachments: InMemoryAttachment[] = parsed.data.attachments.map((a) => ({
-      attachmentId: a.attachmentId,
-      commentId: a.commentId,
-      filename: a.filename,
-      contentUrl: '',
-      mimeType: a.mimeType,
-      bytes: a.base64Data ? Buffer.from(a.base64Data, 'base64') : Buffer.from('simulated-media'),
-    }));
+    const requestId = generateRequestId();
 
     try {
+      const attachments: InMemoryAttachment[] = [];
+      for (const a of parsed.data.attachments) {
+        const mime = normalizeMimeType(a.mimeType);
+        if (!SUPPORTED_MANUAL_MEDIA_MIMES.has(mime)) {
+          throw new AppUserError(
+            400,
+            'Unsupported file format. Please attach a PNG, JPG, WebP, or PDF file.',
+            'UNSUPPORTED_FILE_TYPE',
+          );
+        }
+
+        let bytes: Buffer;
+        if (a.base64Data && a.base64Data.trim().length > 0) {
+          bytes = decodeBase64Payload(a.base64Data);
+        } else if (!config.geminiApiKey) {
+          // Offline unit/dev mode only (never sent to live AI endpoints)
+          bytes = Buffer.from('simulated-media');
+        } else {
+          throw new AppUserError(
+            400,
+            'Attached file appears empty. Please re-upload the image or PDF and try again.',
+            'EMPTY_ATTACHMENT',
+          );
+        }
+
+        if (bytes.byteLength > MAX_MANUAL_ATTACHMENT_BYTES) {
+          throw new AppUserError(
+            413,
+            'Attachment exceeds the 12 MB size limit. Please upload a smaller file.',
+            'ATTACHMENT_TOO_LARGE',
+          );
+        }
+
+        if (config.geminiApiKey && !hasValidMediaMagicBytes(bytes, mime)) {
+          throw new AppUserError(
+            400,
+            'Attached file could not be read as a valid image or PDF. Please check the file and try again.',
+            'INVALID_ATTACHMENT',
+          );
+        }
+
+        attachments.push({
+          attachmentId: a.attachmentId,
+          commentId: a.commentId,
+          filename: a.filename,
+          contentUrl: '',
+          mimeType: mime,
+          bytes,
+        });
+      }
+
+      const ticketId =
+        parsed.data.ticketId && parsed.data.ticketId.length > 0
+          ? parsed.data.ticketId
+          : `manual_${Date.now().toString(36)}`;
+      const assigneeId =
+        parsed.data.assigneeId && parsed.data.assigneeId.length > 0
+          ? parsed.data.assigneeId
+          : 'unassigned';
+      const transcriptText =
+        parsed.data.transcriptText.trim().length > 0
+          ? parsed.data.transcriptText
+          : '[Manual attachment scan — inspect attached file for exposed sensitive data and compliance]';
+
       const outcome = await orchestrator.evaluateBundle(auth.tenant, {
-        ticketId: parsed.data.ticketId,
-        assigneeId: parsed.data.assigneeId,
+        ticketId,
+        assigneeId,
         brandId: parsed.data.brandId ?? null,
         groupId: parsed.data.groupId ?? null,
         lastCommentId: parsed.data.lastCommentId,
-        attachmentIds: parsed.data.attachments.map((a) => a.attachmentId),
+        attachmentIds: attachments.map((a) => a.attachmentId),
         tags: parsed.data.tags,
-        transcriptText: parsed.data.transcriptText,
+        transcriptText,
         attachments,
         rubricId: parsed.data.rubricId,
         writeBackToZendesk: false,
@@ -509,13 +624,13 @@ export function createApp(deps: AppDependencies) {
       });
       return c.json(outcome);
     } catch (err) {
-      if (err instanceof QuotaExceededError) {
-        return c.json({ error: err.message, code: 'QUOTA_EXCEEDED' }, 402);
-      }
-      if (err instanceof FallbackCapExceededError) {
-        return c.json({ error: err.message, code: 'FALLBACK_CAP_EXCEEDED' }, 503);
-      }
-      return c.json({ error: (err as Error).message }, 500);
+      const res = buildSanitizedErrorResponse(err, {
+        requestId,
+        route: '/api/tickets/simulate',
+        fallbackMessage: 'Scan could not be completed right now. Please try again.',
+        tenantSubdomain: auth.tenant.zendeskSubdomain,
+      });
+      return c.json(res.body, res.status);
     }
   });
 
@@ -529,7 +644,14 @@ export function createApp(deps: AppDependencies) {
       return c.json({ finding, alreadyRedacted: true });
     }
 
-    if (auth.tenant.oauthConnected && finding.commentId !== '0') {
+    const isLiveZendeskAttachment =
+      auth.tenant.oauthConnected &&
+      finding.commentId !== '0' &&
+      /^\d+$/.test(finding.ticketId) &&
+      /^\d+$/.test(finding.commentId) &&
+      /^\d+$/.test(finding.attachmentId);
+
+    if (isLiveZendeskAttachment) {
       try {
         const freshUrl = await zendesk.resolveAttachmentUrl(
           auth.tenant,
@@ -549,7 +671,14 @@ export function createApp(deps: AppDependencies) {
           internalNote: `[RubricCheck PII Guardrail] Attachment #${finding.attachmentId} was permanently redacted by ${auth.claims.userName}.`,
         });
       } catch (err) {
-        return c.json({ error: `Zendesk redaction failed: ${(err as Error).message}` }, 502);
+        const res = buildSanitizedErrorResponse(err, {
+          requestId: generateRequestId(),
+          route: '/api/pii/:findingId/redact',
+          fallbackMessage: 'Unable to redact this attachment in Zendesk right now. Please try again.',
+          defaultStatus: 502,
+          tenantSubdomain: auth.tenant.zendeskSubdomain,
+        });
+        return c.json(res.body, res.status);
       }
     }
 
@@ -589,7 +718,14 @@ export function createApp(deps: AppDependencies) {
       const url = await billing.createCustomerPortalUrl(auth.tenant);
       return c.json({ url });
     } catch (err) {
-      return c.json({ error: (err as Error).message }, 400);
+      const res = buildSanitizedErrorResponse(err, {
+        requestId: generateRequestId(),
+        route: '/api/billing/portal',
+        fallbackMessage: 'Unable to open billing portal right now. Please try again.',
+        defaultStatus: 400,
+        tenantSubdomain: auth.tenant.zendeskSubdomain,
+      });
+      return c.json(res.body, res.status);
     }
   });
 
@@ -624,7 +760,7 @@ export function createApp(deps: AppDependencies) {
       }
     }
 
-    const payload = JSON.parse(rawBody) as {
+    let payload: {
       type?: string;
       subject?: string;
       detail?: {
@@ -639,6 +775,11 @@ export function createApp(deps: AppDependencies) {
         comment?: { body?: string; attachments?: unknown[] };
       };
     };
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      return c.json({ error: 'Malformed webhook JSON payload' }, 400);
+    }
 
     const subjectTicketId = payload.subject?.startsWith('zen:ticket:')
       ? payload.subject.slice('zen:ticket:'.length)
@@ -674,12 +815,14 @@ export function createApp(deps: AppDependencies) {
       payload.type === 'zen:event-type:ticket.comment_added' &&
       Array.isArray(commentAttachments) &&
       commentAttachments.length > 0;
+    const currentStatus = String(payload.event?.current ?? '').toLowerCase();
+    const detailStatus = String(payload.detail?.status ?? '').toLowerCase();
     const isSolvedOrClosed =
       payload.type === 'zen:event-type:ticket.status_changed' &&
-      (payload.event?.current === 'solved' ||
-        payload.event?.current === 'closed' ||
-        payload.detail?.status === 'solved' ||
-        payload.detail?.status === 'closed');
+      (currentStatus === 'solved' ||
+        currentStatus === 'closed' ||
+        detailStatus === 'solved' ||
+        detailStatus === 'closed');
 
     const shouldEvaluate = isAttachmentEvent || isCommentWithAttachment || isSolvedOrClosed;
 

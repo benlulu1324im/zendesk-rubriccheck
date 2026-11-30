@@ -1,19 +1,19 @@
 # RubricCheck QA (Lu Flow) — Status
-- **Last Updated:** 2026-11-30 19:06
-- **Current Phase:** Stage 2 Complete — Enterprise UI Polished & Live Verified (100% — Stopped before Stage 3)
+- **Last Updated:** 2026-11-30 21:15
+- **Current Phase:** Stage 2.5 Complete — Stability, Fallback & Real Zero-Mock E2E Verified (100% — Stopped before Stage 3)
 - **Health:** GREEN
 - **Website Ownership:** ALL public pages on `https://luflow.dev/*` are exclusively owned, designed, and deployed by `../luflow-site`. Do not recreate `docs-site/` or `cloudflare-worker/` here — update only this `STATUS.md` when product features, pricing, legal text, or screenshots change.
-- **Guardrails Check:** Paddle Sandbox ONLY | Zero Marketplace / YouTube submission | `ALERT_EMAIL=muziclulu@gmail.com` (`support@luflow.dev` public) | Zero Ticket Content Storage | Auto-Redact OFF (`>=0.95`) | `0` internal stack/model/sandbox leaks in `frontend/src/` | Zero touches to `luflow.dev` / Cloudflare
+- **Guardrails Check:** Paddle Sandbox ONLY | Zero Marketplace / YouTube submission | `ALERT_EMAIL=muziclulu@gmail.com` + GCP Cloud Monitoring email alert verified live (`support@luflow.dev` public) | Zero Ticket Content Storage | Auto-Redact OFF (`>=0.95`) | `0` internal stack/model/error leaks | Zero touches to `luflow.dev` / Cloudflare
 - **Completed:**
-  - Zendesk Sponsored Account (`#15579329`): **APPROVED** (`d3v-luflow.zendesk.com` upgraded to Zendesk Suite Enterprise, 5 agent seats)
-  - Stage 2c Enterprise UI Polish (`frontend/`): Scrubbed 100% of visible internal leaks (`Gemini`, `Firestore`, `Cloud Run`, `Paddle Sandbox` badge, `Latency ms`); unified restrained borderless badge tokens (Light + high-contrast Dark)
-  - Per-Screen Refactor: Compact Sidebar (`Card · 96%`, 2-step `Redact`, relative time), Overview (strong Dark quota bar, `[Lock] Export CSV [Growth]`, subtle `Redact`, `Evaluated` column), Rubrics (collapsible criterion accordions, live `Total: 100%` pill, single `Save`/`Saved` button, 6 hairline PII toggles), `Manual Scan` dropzone, Billing (single-row OAuth workspace status, annual billing totals, clean privacy footer)
-  - Deployed to Cloud Run `rubriccheck-qa-00012-jz9` (`18/18` Vitest tests, `typecheck`, `build` green); live-verified inside `d3v-luflow.zendesk.com` (Sidebar + all 4 Nav Bar tabs) & `320px`/`768px`/`1440px` Light + Dark (`qa-screenshots/stage2-polish/`)
-- **In Progress:** Stopped cleanly at Stage 2 Gate (awaiting approval to begin Stage 3)
-- **Blockers / Waiting on User:** Stage 3 approval (Paddle Live switch, YouTube demo, Zendesk Marketplace submission); Zendesk Global OAuth (`#52967` for `zdg-rubriccheck-qa`) async review still in queue (~1 week)
+  - Root-Cause Fixes (`backend/`): Blocked fake `'simulated-media'` bytes via real binary magic-byte validation; fixed `/v1beta/interactions` Fallback payload (`response_mime_type` + dynamic `response_format` JSON Schema top-level, `store: false`); added global Error Sanitization (`app.onError` + `errorSanitizer.ts`, `requestId`, zero raw API/stack/internal leaks); fixed case-insensitive `SOLVED`/`CLOSED` Zendesk webhook handling
+  - Live Alerting: Provisioned GCP Cloud Monitoring Email Channel (`muziclulu@gmail.com`) + Log-Based Alert Policy (`FALLBACK_ALERT_DISPATCHED` / `FALLBACK_DAILY_CAP_EXCEEDED`); verified real email arrived in `muziclulu@gmail.com` during controlled live fallback test (`gemini-3.5-flash-lite` HTTP 200, Firestore daily counter incremented)
+  - Zendesk UX (`frontend/`): Dynamic `ResizeObserver + MutationObserver` Sidebar auto-height (`0` inner scroll, `548px`–`704px` live), compact native `Ticket #` + `Re-scan` header (no duplicate title), ZAF boot race fix (`zafReady` + stale cancel), clean `Manual Scan` drag/drop + optional transcript + collapsible `Link to ticket` + quiet `Load sample` + inline result, `Evaluated just now`
+  - Deployed to Cloud Run `rubriccheck-qa-00018-tnt` (`21/21` Vitest tests, `typecheck`, `build` green); passed full zero-mock live E2E inside `d3v-luflow.zendesk.com` (Manual Scan text/PNG/PDF, live PII webhook -> 2-step `Redact` -> `redacted.txt` + tags, live Solve webhook -> `84/100 Pass` + `rc_qa_pass`, `Re-scan` `Cached · 0 quota`, Rubric edit + reload Firestore persistence, `0` errors in revision `00018` logs)
+- **In Progress:** Stopped cleanly at Stage 2.5 Gate (awaiting approval + Global OAuth `#52967` to begin Stage 3)
+- **Blockers / Waiting on User:** Stage 3 approval (Paddle Live switch, YouTube demo, Zendesk Marketplace submission); Zendesk Global OAuth (`#52967` for `zdg-rubriccheck-qa`) async review still pending
 - **Live Links & Artifacts:**
-  - Cloud Run: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00012-jz9`)
-  - Zendesk Dev Workspace: `https://d3v-luflow.zendesk.com` (Suite Enterprise Sponsored — live verified)
+  - Cloud Run: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00018-tnt`)
+  - Zendesk Dev Workspace: `https://d3v-luflow.zendesk.com` (Suite Enterprise Sponsored — Ticket `#3` live verified)
   - Product Site (owned by `../luflow-site`): `https://luflow.dev/rubriccheck/`
-  - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck` (`main`) | QA Shots: `qa-screenshots/stage2-polish/`
+  - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck` (`main`) | QA Shots: `qa-screenshots/stage2.5/`
 - **Next Step:** Upon approval (and Global OAuth `#52967` confirmation), start Stage 3: switch Paddle Live (isolated RubricCheck QA products only), record YouTube demo, and submit to Zendesk Marketplace.

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Firestore } from '@google-cloud/firestore';
-import { DEFAULT_SAAS_RUBRIC } from '@rubriccheck/shared';
+import { DEFAULT_SAAS_RUBRIC, buildDecisionQuestions } from '@rubriccheck/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
@@ -14,6 +14,8 @@ import {
   FallbackCapExceededError,
   GeminiDecisionEngine,
   MAX_TRANSCRIPT_CHARS,
+  buildFallbackRequestBody,
+  buildFallbackResponseSchema,
   type FallbackAlertPayload,
 } from './services/geminiDecision.js';
 import { ZafAuthService } from './services/zafAuth.js';
@@ -25,6 +27,8 @@ import {
   verifyRs256Jwt,
   verifyZendeskWebhookSignature,
 } from './utils/crypto.js';
+import { containsInternalErrorLeak, sanitizeUserMessage } from './utils/errorSanitizer.js';
+import { hasValidMediaMagicBytes } from './utils/media.js';
 
 /**
  * Minimal faithful in-memory Firestore emulator supporting collections, subcollections,
@@ -697,6 +701,21 @@ describe('RubricCheck Backend End-to-End Flows', () => {
     expect(midJson.queued).toBe(false);
     expect(midJson.reason).toBe('awaiting_solved_or_attachment');
 
+    // Real Zendesk 2026 event webhook sends UPPERCASE "SOLVED" / "CLOSED" -> must queue evaluation (not ignore!)
+    const solvedUppercase = await app.request('/webhooks/zendesk?subdomain=wh-org', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'zen:event-type:ticket.status_changed',
+        subject: 'zen:ticket:501',
+        detail: { id: '501', status: 'SOLVED' },
+        event: { current: 'SOLVED', previous: 'OPEN' },
+      }),
+    });
+    expect(solvedUppercase.status).toBe(200);
+    const solvedJson = (await solvedUppercase.json()) as { queued: boolean; reason?: string };
+    expect(solvedJson.queued).toBe(true);
+
     // Admin exclusion tag check via orchestrator
     const defRubric = await repo.getDefaultRubric(tenant.id);
     await repo.updateRubric(tenant.id, defRubric.id, {
@@ -983,5 +1002,177 @@ describe('RubricCheck Backend End-to-End Flows', () => {
     expect(body.ok).toBe(true);
     expect(body.ignored).toBe(true);
     expect(await repo.getTenantBySubdomain('should-not-create')).toBeNull();
+  });
+
+  it('builds valid Interactions API fallback schema with top-level response_mime_type and response_format', () => {
+    const questions = buildDecisionQuestions(DEFAULT_SAAS_RUBRIC);
+    const schema = buildFallbackResponseSchema(questions) as {
+      type: string;
+      required: string[];
+      properties: { answers: { properties: Record<string, unknown>; required: string[] } };
+    };
+    expect(schema.type).toBe('object');
+    expect(schema.required).toEqual(['answers']);
+    expect(schema.properties.answers.required).toEqual(Object.keys(questions));
+
+    const validPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    const corruptPng = Buffer.from('simulated-media');
+    expect(hasValidMediaMagicBytes(validPng, 'image/png')).toBe(true);
+    expect(hasValidMediaMagicBytes(corruptPng, 'image/png')).toBe(false);
+
+    const payload = buildFallbackRequestBody(
+      'gemini-3.5-flash-lite',
+      'Customer: Hello\nAgent: Hi there!',
+      [
+        {
+          attachmentId: 'a1',
+          commentId: '0',
+          filename: 'real.png',
+          contentUrl: '',
+          mimeType: 'image/png',
+          bytes: validPng,
+        },
+        {
+          attachmentId: 'a2',
+          commentId: '0',
+          filename: 'bad.png',
+          contentUrl: '',
+          mimeType: 'image/png',
+          bytes: corruptPng,
+        },
+      ],
+      questions,
+    ) as {
+      model: string;
+      store: boolean;
+      response_mime_type: string;
+      response_format: Record<string, unknown>;
+      generation_config: Record<string, unknown>;
+      input: Array<{ type: string }>;
+    };
+
+    expect(payload.model).toBe('gemini-3.5-flash-lite');
+    expect(payload.store).toBe(false);
+    expect(payload.response_mime_type).toBe('application/json');
+    expect(payload.response_format).toBeTruthy();
+    expect(payload.generation_config).toEqual({ temperature: 0 });
+    expect(payload.generation_config).not.toHaveProperty('response_mime_type');
+    // Only text + valid PNG are included; corrupt PNG is skipped safely
+    expect(payload.input).toHaveLength(2);
+    expect(payload.input[1].type).toBe('image');
+  });
+
+  it('sanitizes all upstream AI/infrastructure errors and blocks invalid attachment bytes in live mode', async () => {
+    expect(
+      containsInternalErrorLeak(
+        'Gemini fallback API error (400): {"error":{"message":"Unknown parameter \'response_mime_type\' at \'generation_config\'."}}',
+      ),
+    ).toBe(true);
+    expect(containsInternalErrorLeak('Firestore connection error')).toBe(true);
+    expect(
+      sanitizeUserMessage(
+        'Gemini Decisions API error (500): {"error":{"message":"boom"}}',
+        'Scan could not be completed right now. Please try again.',
+      ),
+    ).toBe('Scan could not be completed right now. Please try again.');
+
+    let aiCalls = 0;
+    const failingFetch: typeof fetch = async () => {
+      aiCalls += 1;
+      return new Response(
+        JSON.stringify({
+          error: {
+            message: "Unknown parameter 'response_mime_type' at 'generation_config'.",
+            code: 'invalid_request',
+          },
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const liveConfig = loadConfig({
+      NODE_ENV: 'test',
+      ZENDESK_DEV_MODE: 'true',
+      GEMINI_API_KEY: 'test-live-key-for-sanitization',
+      GEMINI_ALLOW_FALLBACK: 'true',
+    });
+    const failingEngine = new GeminiDecisionEngine(liveConfig, failingFetch, repo);
+    const liveApp = createApp({ config: liveConfig, repo, gemini: failingEngine });
+
+    const devRes = await liveApp.request('/api/session/dev', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subdomain: 'sanitize-org' }),
+    });
+    const { token } = (await devRes.json()) as { token: string };
+
+    // 1. Corrupt attachment bytes rejected cleanly with 400 BEFORE hitting AI engine
+    const badFileRes = await liveApp.request('/api/tickets/simulate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        transcriptText: 'Customer: Attached screenshot.\nAgent: Checking now.',
+        attachments: [
+          {
+            attachmentId: 'att_bad',
+            commentId: '0',
+            filename: 'broken.png',
+            mimeType: 'image/png',
+            base64Data: Buffer.from('simulated-media').toString('base64'),
+          },
+        ],
+      }),
+    });
+    expect(badFileRes.status).toBe(400);
+    expect(aiCalls).toBe(0);
+    const badFileBody = (await badFileRes.json()) as { error: string; code?: string };
+    expect(badFileBody.code).toBe('INVALID_ATTACHMENT');
+    expect(containsInternalErrorLeak(badFileBody.error)).toBe(false);
+
+    // 2. Full upstream failure (both Primary & Fallback fail) -> 500 with sanitized error & requestId (ZERO leaks!)
+    const failRes = await liveApp.request('/api/tickets/simulate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        transcriptText: 'Customer: Please help me check my invoice.\nAgent: Checking right away!',
+        attachments: [],
+      }),
+    });
+    expect(failRes.status).toBe(500);
+    expect(aiCalls).toBe(2); // Primary + Fallback attempted
+    const failBody = (await failRes.json()) as { error: string; requestId?: string };
+    expect(failBody.error).toBe('Scan could not be completed right now. Please try again.');
+    expect(failBody.requestId).toMatch(/^req_/);
+    expect(JSON.stringify(failBody)).not.toMatch(/gemini|firestore|generation_config|response_mime_type|invalid_request/i);
+  });
+
+  it('supports clean attachment-only Manual Scan without optional ticketId or transcript', async () => {
+    const token = await getDevToken('manual-only-org');
+    const validPngB64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+    const res = await app.request('/api/tickets/simulate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        transcriptText: '',
+        attachments: [
+          {
+            attachmentId: 'att_only_1',
+            commentId: '0',
+            filename: 'receipt_scan.png',
+            mimeType: 'image/png',
+            base64Data: validPngB64,
+          },
+        ],
+      }),
+    });
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { evaluation: { ticketId: string; attachmentCount: number } };
+    expect(data.evaluation.ticketId).toMatch(/^manual_/);
+    expect(data.evaluation.attachmentCount).toBe(1);
   });
 });

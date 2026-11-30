@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   PII_CATEGORY_META,
   PLAN_CATALOG,
@@ -8,8 +8,15 @@ import {
   type RubricInput,
   type RubricRecord,
 } from '@rubriccheck/shared';
-import type { ApiClient, BillingConfigDTO, OverviewDTO } from '../lib/api';
-import { formatRelativeTime } from '../lib/time';
+import type {
+  ApiClient,
+  BillingConfigDTO,
+  EvaluationDTO,
+  OverviewDTO,
+  PiiFindingDTO,
+} from '../lib/api';
+import { buildManualScanSample, type ManualScanSample } from '../lib/samples';
+import { formatEvaluatedLabel, formatRelativeTime } from '../lib/time';
 import type { ColorScheme } from '../lib/zaf';
 import {
   BrandMark,
@@ -89,27 +96,58 @@ export function Dashboard({
   const [excludeTagsInput, setExcludeTagsInput] = useState('');
   const [expandedCritId, setExpandedCritId] = useState<string | null>(null);
   const [savingRubric, setSavingRubric] = useState(false);
+  const [confirmDeleteRubric, setConfirmDeleteRubric] = useState(false);
+  const [deletingRubric, setDeletingRubric] = useState(false);
   const [showAutoRedactConfirm, setShowAutoRedactConfirm] = useState(false);
   const [ackIrreversibleChecked, setAckIrreversibleChecked] = useState(false);
 
   // Billing state
   const [annualBilling, setAnnualBilling] = useState(true);
 
-  // Manual Scan state
-  const [simTicketId, setSimTicketId] = useState('10499');
-  const [simAssigneeId, setSimAssigneeId] = useState('agent_42');
-  const [simTranscript, setSimTranscript] = useState(
-    'Customer: Hi support, I noticed two charges of $79 on my Visa card 4532-1190-8821-4242. I attached a photo of the card and statement.\nAgent: Hi there, thank you for alerting us. I confirmed the duplicate charge on invoice #8821 and issued a full refund today (3-5 business days). For your safety, we will redact your card image right away.',
-  );
+  // Manual Scan state (clean by default — zero developer mock values)
+  const [simTicketId, setSimTicketId] = useState('');
+  const [simAssigneeId, setSimAssigneeId] = useState('');
+  const [showLinkTicket, setShowLinkTicket] = useState(false);
+  const [simTranscript, setSimTranscript] = useState('');
   const [simFile, setSimFile] = useState<{
     filename: string;
     mimeType: string;
-    base64Data?: string;
-  } | null>({
-    filename: 'visa_credit_card_photo.png',
-    mimeType: 'image/png',
-  });
+    base64Data: string;
+    sizeBytes: number;
+  } | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const [sampleMenuOpen, setSampleMenuOpen] = useState(false);
   const [simRunning, setSimRunning] = useState(false);
+  const [simResult, setSimResult] = useState<{
+    evaluation: EvaluationDTO;
+    piiFindings: PiiFindingDTO[];
+  } | null>(null);
+  const sampleMenuRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setError(null);
+    setSampleMenuOpen(false);
+    setConfirmDeleteRubric(false);
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!sampleMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (sampleMenuRef.current && !sampleMenuRef.current.contains(e.target as Node)) {
+        setSampleMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSampleMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sampleMenuOpen]);
 
   function loadDraftFromRubric(r: RubricInput, id: string | null) {
     const normalized: RubricInput = {
@@ -253,47 +291,114 @@ export function Dashboard({
   }
 
   async function handleDeleteRubric(id: string) {
+    setDeletingRubric(true);
+    setError(null);
     try {
       await api.deleteRubric(id);
       setEditingId(null);
       setDraft(null);
+      setConfirmDeleteRubric(false);
       onNotify('Rubric deleted');
       await refreshAll();
     } catch (err) {
       onNotify((err as Error).message);
+    } finally {
+      setDeletingRubric(false);
     }
   }
 
-  function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
+  function formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function ingestManualFile(file: File | undefined | null) {
     if (!file) return;
+    const allowed = new Set([
+      'image/png',
+      'image/jpeg',
+      'image/jpg',
+      'image/webp',
+      'image/gif',
+      'application/pdf',
+    ]);
+    const mime = (file.type || '').toLowerCase();
+    if (!allowed.has(mime)) {
+      setError('Unsupported file format. Please attach a PNG, JPG, WebP, or PDF file.');
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      setError('File exceeds the 12 MB size limit. Please choose a smaller file.');
+      return;
+    }
+    setError(null);
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = String(reader.result || '');
       const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+      if (!base64) {
+        setError('Could not read the selected file. Please try again.');
+        return;
+      }
       setSimFile({
         filename: file.name,
-        mimeType: file.type || 'image/png',
+        mimeType: mime === 'image/jpg' ? 'image/jpeg' : mime,
         base64Data: base64,
+        sizeBytes: file.size,
       });
+    };
+    reader.onerror = () => {
+      setError('Could not read the selected file. Please try again.');
     };
     reader.readAsDataURL(file);
   }
 
+  function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    ingestManualFile(e.target.files?.[0]);
+    if (e.target) e.target.value = '';
+  }
+
+  function handleLoadSample(id: ManualScanSample['id']) {
+    const sample = buildManualScanSample(id);
+    setError(null);
+    setSimTranscript(sample.transcript);
+    setSimFile(sample.file);
+    setSimResult(null);
+    setSampleMenuOpen(false);
+    onNotify(`Loaded "${sample.label}" sample`);
+  }
+
+  function handleClearManualScan() {
+    setSimFile(null);
+    setSimTranscript('');
+    setSimTicketId('');
+    setSimAssigneeId('');
+    setSimResult(null);
+    setError(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }
+
   async function handleRunSimulation() {
+    if (!simFile && simTranscript.trim().length < 5) {
+      setError('Attach an image/PDF or paste a conversation transcript (at least 5 characters).');
+      return;
+    }
     setSimRunning(true);
     setError(null);
     try {
+      const cleanTicketId = showLinkTicket ? simTicketId.trim() : '';
+      const cleanAssigneeId = showLinkTicket ? simAssigneeId.trim() : '';
       const res = await api.simulateTicket({
-        ticketId: simTicketId,
-        assigneeId: simAssigneeId || 'agent_sim_1',
+        ticketId: cleanTicketId || undefined,
+        assigneeId: cleanAssigneeId || undefined,
         lastCommentId: `cmt_${Date.now()}`,
         transcriptText: simTranscript,
         attachments: simFile
           ? [
               {
                 attachmentId: `att_${Date.now()}`,
-                commentId: `cmt_${Date.now()}`,
+                commentId: '0',
                 filename: simFile.filename,
                 mimeType: simFile.mimeType,
                 base64Data: simFile.base64Data,
@@ -301,13 +406,18 @@ export function Dashboard({
             ]
           : [],
       });
-      await refreshAll();
       if (res.evaluation) {
+        setSimResult({
+          evaluation: res.evaluation,
+          piiFindings: res.piiFindings,
+        });
         onNotify(
-          `Scanned #${simTicketId}: ${res.evaluation.overallScore}/100 · ${res.evaluation.piiDetected ? 'PII flagged' : 'Clean'}`,
+          `Scan complete: ${res.evaluation.overallScore}/100 · ${
+            res.evaluation.piiDetected ? 'PII flagged' : 'No PII detected'
+          }`,
         );
       }
-      onInspectTicket(simTicketId);
+      await refreshAll();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -356,6 +466,12 @@ export function Dashboard({
 
   function addCriterion(kind: 'score' | 'noul') {
     if (!draft) return;
+    if (draft.criteria.length >= currentPlanDef.maxCriteriaPerRubric) {
+      onNotify(
+        `Your ${currentPlanDef.name} plan allows up to ${currentPlanDef.maxCriteriaPerRubric} criteria per rubric. Upgrade in Billing to add more.`,
+      );
+      return;
+    }
     const id = `crit_${Date.now().toString(36)}`;
     const next: RubricCriterion =
       kind === 'score'
@@ -1316,19 +1432,40 @@ export function Dashboard({
                       </div>
                     </div>
 
-                    {/* Delete Rubric Only (no duplicate Save button) */}
+                    {/* Delete Rubric Only (2-step safe confirmation, no duplicate Save button) */}
                     {editingId && rubrics.length > 1 && (
                       <div className="calm-row">
                         <span style={{ fontSize: 12.5, color: 'var(--zd-fg-muted)' }}>
                           Remove this rubric permanently
                         </span>
-                        <button
-                          type="button"
-                          className="btn btn-danger-subtle btn-xs"
-                          onClick={() => void handleDeleteRubric(editingId)}
-                        >
-                          Delete rubric
-                        </button>
+                        {confirmDeleteRubric ? (
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-xs"
+                              disabled={deletingRubric}
+                              onClick={() => void handleDeleteRubric(editingId)}
+                            >
+                              {deletingRubric ? 'Deleting…' : 'Confirm delete'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-xs"
+                              disabled={deletingRubric}
+                              onClick={() => setConfirmDeleteRubric(false)}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-danger-subtle btn-xs"
+                            onClick={() => setConfirmDeleteRubric(true)}
+                          >
+                            Delete rubric
+                          </button>
+                        )}
                       </div>
                     )}
                   </section>
@@ -1342,135 +1479,349 @@ export function Dashboard({
                     <div>
                       <h1 className="page-title">Manual scan</h1>
                       <p className="page-subtitle">
-                        Evaluate a transcript or attachment on demand in ephemeral memory.
+                        Scan an attachment or conversation in ephemeral memory.
                       </p>
                     </div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+
+                    <div className="sample-menu-wrap" ref={sampleMenuRef}>
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
-                        onClick={() => {
-                          setSimTicketId('10501');
-                          setSimTranscript(
-                            'Customer: Attached photo of my Visa 4532-1190-8821-4242 so you can refund me.\nAgent: Thanks! I refunded the duplicate charge today (3-5 business days) and flagged the card image for immediate removal.',
-                          );
-                          setSimFile({
-                            filename: 'visa_credit_card_photo.png',
-                            mimeType: 'image/png',
-                          });
-                        }}
+                        aria-haspopup="menu"
+                        aria-expanded={sampleMenuOpen}
+                        onClick={() => setSampleMenuOpen((v) => !v)}
                       >
-                        Payment card
+                        <span>Load sample</span>
+                        <ChevronIcon size={13} rotated={sampleMenuOpen} />
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => {
-                          setSimTicketId('10502');
-                          setSimTranscript(
-                            `Customer: Here is our terminal screenshot showing ${['sk', 'live', '51Nx9aTestKey12345'].join('_')} failing on webhook call.\nAgent: I see the issue. Please rotate that live API key right away and update your header to Bearer.`,
-                          );
-                          setSimFile({
-                            filename: 'terminal_api_key_leak.pdf',
-                            mimeType: 'application/pdf',
-                          });
-                        }}
-                      >
-                        API key PDF
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => {
-                          setSimTicketId('10503');
-                          setSimTranscript(
-                            'Customer: Where can I export our team QA scores to CSV?\nAgent: Open RubricCheck QA from your Zendesk navigation bar and click Export CSV on the Overview tab.',
-                          );
-                          setSimFile(null);
-                        }}
-                      >
-                        Clean ticket
-                      </button>
+
+                      {sampleMenuOpen && (
+                        <div className="sample-dropdown" role="menu" aria-label="Sample scenarios">
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="sample-dropdown-item"
+                            onClick={() => handleLoadSample('payment-card')}
+                          >
+                            <span className="sample-dropdown-title">Payment card</span>
+                            <span className="sample-dropdown-desc">
+                              Refund thread + card screenshot (PNG)
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="sample-dropdown-item"
+                            onClick={() => handleLoadSample('api-key-pdf')}
+                          >
+                            <span className="sample-dropdown-title">API key PDF</span>
+                            <span className="sample-dropdown-desc">
+                              Webhook log with exposed token (PDF)
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="sample-dropdown-item"
+                            onClick={() => handleLoadSample('clean-ticket')}
+                          >
+                            <span className="sample-dropdown-title">Clean ticket</span>
+                            <span className="sample-dropdown-desc">
+                              Standard support reply, no PII
+                            </span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
 
                   <section className="surface">
                     <div className="surface-body">
-                      <div className="field-grid" style={{ marginBottom: 14 }}>
-                        <div className="field">
-                          <label htmlFor="sim-ticket-id">Ticket ID</label>
+                      {/* Primary Attachment Drag & Drop Zone */}
+                      <div className="field" style={{ marginBottom: 16 }}>
+                        <label htmlFor="sim-file">Attachment</label>
+                        <div
+                          className={`dropzone ${dragActive ? 'drag-over' : ''}`}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setDragActive(true);
+                          }}
+                          onDragLeave={() => setDragActive(false)}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setDragActive(false);
+                            ingestManualFile(e.dataTransfer.files?.[0]);
+                          }}
+                        >
                           <input
-                            id="sim-ticket-id"
-                            className="input mono"
-                            value={simTicketId}
-                            onChange={(e) => setSimTicketId(e.target.value)}
+                            ref={fileInputRef}
+                            id="sim-file"
+                            type="file"
+                            className="sr-only"
+                            accept="image/png,image/jpeg,image/webp,image/gif,application/pdf"
+                            onChange={handleFileUpload}
                           />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="sim-assignee">Assignee ID</label>
-                          <input
-                            id="sim-assignee"
-                            className="input mono"
-                            value={simAssigneeId}
-                            onChange={(e) => setSimAssigneeId(e.target.value)}
-                          />
+
+                          {simFile ? (
+                            <div className="dropzone-file">
+                              <div className="dropzone-file-meta">
+                                <span className="badge badge-neutral mono">
+                                  {simFile.mimeType === 'application/pdf' ? 'PDF' : 'IMAGE'}
+                                </span>
+                                <span className="dropzone-file-name mono">{simFile.filename}</span>
+                                <span className="field-hint num">
+                                  {formatBytes(simFile.sizeBytes)}
+                                </span>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <label htmlFor="sim-file" className="btn btn-secondary btn-xs">
+                                  Replace
+                                </label>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-xs"
+                                  onClick={() => {
+                                    setSimFile(null);
+                                    if (fileInputRef.current) fileInputRef.current.value = '';
+                                  }}
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="dropzone-empty">
+                              <div>
+                                <div className="dropzone-title">
+                                  Drop an image or PDF here, or{' '}
+                                  <label htmlFor="sim-file" className="btn-link">
+                                    browse files
+                                  </label>
+                                </div>
+                                <div className="field-hint">
+                                  PNG, JPG, WebP, or PDF up to 12 MB · Processed in memory only
+                                </div>
+                              </div>
+                              <label htmlFor="sim-file" className="btn btn-secondary btn-sm">
+                                Choose file
+                              </label>
+                            </div>
+                          )}
                         </div>
                       </div>
 
+                      {/* Optional Conversation Transcript */}
                       <div className="field" style={{ marginBottom: 14 }}>
-                        <label htmlFor="sim-transcript">Transcript</label>
+                        <div className="field-label-row">
+                          <label htmlFor="sim-transcript">Conversation transcript</label>
+                          <span className="field-hint">Optional</span>
+                        </div>
                         <textarea
                           id="sim-transcript"
                           className="textarea"
                           style={{ minHeight: 112 }}
+                          placeholder="Paste a customer/agent conversation to score against your active rubric…"
                           value={simTranscript}
                           onChange={(e) => setSimTranscript(e.target.value)}
                         />
                       </div>
 
-                      <div className="field" style={{ marginBottom: 18 }}>
-                        <label htmlFor="sim-file">Manual attachment scan</label>
-                        <div className="upload-zone">
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                            <label htmlFor="sim-file" className="btn btn-secondary btn-sm">
-                              Attach image or PDF
+                      {/* Collapsible Optional Ticket Link */}
+                      <div style={{ marginBottom: 18 }}>
+                        <button
+                          type="button"
+                          className="link-ticket-toggle"
+                          aria-expanded={showLinkTicket}
+                          onClick={() => setShowLinkTicket((v) => !v)}
+                        >
+                          <ChevronIcon size={12} rotated={showLinkTicket} />
+                          <span>Link to ticket (optional)</span>
+                        </button>
+
+                        {showLinkTicket && (
+                          <div className="field-grid" style={{ marginTop: 10 }}>
+                            <div className="field">
+                              <label htmlFor="sim-ticket-id">Ticket ID</label>
                               <input
-                                id="sim-file"
-                                type="file"
-                                className="sr-only"
-                                accept="image/png,image/jpeg,image/webp,application/pdf"
-                                onChange={handleFileUpload}
+                                id="sim-ticket-id"
+                                className="input mono"
+                                placeholder="e.g. 1042"
+                                value={simTicketId}
+                                onChange={(e) => setSimTicketId(e.target.value)}
                               />
-                            </label>
-                            {simFile ? (
-                              <>
-                                <span className="badge badge-neutral mono">{simFile.filename}</span>
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost btn-xs"
-                                  onClick={() => setSimFile(null)}
-                                >
-                                  Remove
-                                </button>
-                              </>
-                            ) : (
-                              <span className="field-hint">PNG, JPG, WebP, or PDF</span>
-                            )}
+                            </div>
+                            <div className="field">
+                              <label htmlFor="sim-assignee">Assignee ID</label>
+                              <input
+                                id="sim-assignee"
+                                className="input mono"
+                                placeholder="e.g. 41094045783954"
+                                value={simAssigneeId}
+                                onChange={(e) => setSimAssigneeId(e.target.value)}
+                              />
+                            </div>
                           </div>
-                          <span className="field-hint">Processed in memory only</span>
-                        </div>
+                        )}
                       </div>
 
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        disabled={simRunning}
-                        onClick={() => void handleRunSimulation()}
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 12,
+                          flexWrap: 'wrap',
+                        }}
                       >
-                        {simRunning ? 'Scanning…' : 'Run scan'}
-                      </button>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={simRunning || (!simFile && simTranscript.trim().length < 5)}
+                            onClick={() => void handleRunSimulation()}
+                          >
+                            {simRunning ? 'Scanning…' : 'Run scan'}
+                          </button>
+                          {(simFile || simTranscript || simTicketId || simResult) && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              disabled={simRunning}
+                              onClick={handleClearManualScan}
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                        <span className="field-hint">
+                          Zero ticket content stored · Results appear below
+                        </span>
+                      </div>
                     </div>
                   </section>
+
+                  {/* Inline Live Scan Result Card */}
+                  {simResult && (
+                    <section className="surface" aria-live="polite">
+                      <div className="surface-head">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                          <h2 className="surface-title">Scan result</h2>
+                          <span
+                            className={`badge ${
+                              simResult.evaluation.hasCriticalFail
+                                ? 'badge-danger'
+                                : simResult.evaluation.passed
+                                  ? 'badge-pass'
+                                  : 'badge-warn'
+                            }`}
+                          >
+                            {simResult.evaluation.hasCriticalFail
+                              ? 'Critical fail'
+                              : simResult.evaluation.passed
+                                ? 'Pass'
+                                : 'Needs coaching'}
+                          </span>
+                          <span className="field-hint num">
+                            {formatEvaluatedLabel(simResult.evaluation.evaluatedAt)} ·{' '}
+                            {simResult.evaluation.attachmentCount} attachment
+                            {simResult.evaluation.attachmentCount === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn-link"
+                          style={{ fontSize: 12.5 }}
+                          onClick={() => onTabChange('overview')}
+                        >
+                          View in Overview
+                        </button>
+                      </div>
+
+                      <div className="surface-body">
+                        <div className="scan-result-top">
+                          <div>
+                            <div className="sb-score-figure num">
+                              <span className="sb-score-num">
+                                {simResult.evaluation.overallScore}
+                              </span>
+                              <span className="sb-score-denom">/100</span>
+                            </div>
+                            <div className="sb-rubric-name">{simResult.evaluation.rubricName}</div>
+                          </div>
+
+                          {simResult.evaluation.piiDetected ? (
+                            <div className="scan-result-pii-alert">
+                              <div className="sb-pii-alert-head">
+                                <ShieldAlertIcon size={15} />
+                                <span>
+                                  Sensitive data detected ({simResult.evaluation.piiSeverity})
+                                </span>
+                              </div>
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  gap: 6,
+                                  flexWrap: 'wrap',
+                                  marginTop: 6,
+                                }}
+                              >
+                                {simResult.evaluation.piiResults
+                                  .filter((p) => p.flagged)
+                                  .map((p) => (
+                                    <span key={p.category} className="badge badge-danger num">
+                                      {p.label} · {Math.round(p.probability * 100)}%
+                                    </span>
+                                  ))}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="scan-result-pii-clean">
+                              <ShieldCheckIcon size={15} />
+                              <span>No PII detected · In-memory scan</span>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="scan-result-criteria">
+                          {simResult.evaluation.criteriaResults.map((c) => (
+                            <div key={c.criterionId} className="scan-result-crit-row">
+                              <span className="sb-criterion-left">
+                                <span
+                                  className="sb-dot"
+                                  style={{
+                                    background: c.criticalFailed
+                                      ? 'var(--zd-danger-bg)'
+                                      : c.passed
+                                        ? 'var(--zd-success-bg)'
+                                        : 'var(--zd-warning-bg)',
+                                  }}
+                                />
+                                <span style={{ fontSize: 13, fontWeight: 500 }}>{c.label}</span>
+                              </span>
+                              <span
+                                className="num"
+                                style={{
+                                  fontSize: 12.5,
+                                  fontWeight: 600,
+                                  color: c.criticalFailed
+                                    ? 'var(--zd-danger-fg)'
+                                    : c.passed
+                                      ? 'var(--zd-success-fg)'
+                                      : 'var(--zd-warning-fg)',
+                                }}
+                              >
+                                {c.kind === 'score'
+                                  ? `${c.rawValue.toFixed(1)}/${c.maxValue}`
+                                  : c.passed
+                                    ? 'Pass'
+                                    : 'Fail'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </section>
+                  )}
                 </>
               )}
 
