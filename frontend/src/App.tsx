@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiClient } from './lib/api';
 import {
   applyColorSchemeToDocument,
+  consumePendingNavTab,
   initZafBridge,
   readInitialColorScheme,
+  subscribeNavTabHandoff,
   type ColorScheme,
 } from './lib/zaf';
 import { MoonIcon, SunIcon } from './components/Icons';
@@ -11,6 +13,16 @@ import { Dashboard, type DashTab } from './views/Dashboard';
 import { TicketSidebar } from './views/TicketSidebar';
 
 type ViewMode = 'sidebar' | 'dashboard';
+
+function normalizeDashTab(rawTab: string | null | undefined): DashTab | null {
+  if (rawTab === 'overview' || rawTab === 'rubrics' || rawTab === 'billing') {
+    return rawTab;
+  }
+  if (rawTab === 'manual' || rawTab === 'tester') {
+    return 'tester';
+  }
+  return null;
+}
 
 function parseBootParams(): {
   view: ViewMode;
@@ -23,13 +35,9 @@ function parseBootParams(): {
   const query = new URLSearchParams(window.location.search);
   const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
   const viewParam = query.get('view') === 'sidebar' ? 'sidebar' : 'dashboard';
-  const rawTab = query.get('tab');
-  const tab: DashTab =
-    rawTab === 'rubrics' || rawTab === 'billing'
-      ? rawTab
-      : rawTab === 'manual' || rawTab === 'tester'
-        ? 'tester'
-        : 'overview';
+  const queryTab = normalizeDashTab(query.get('tab'));
+  const pendingTab = viewParam === 'dashboard' ? normalizeDashTab(consumePendingNavTab()) : null;
+  const tab: DashTab = queryTab ?? pendingTab ?? 'overview';
   const sessionToken = hash.get('session') || '';
   const ticketId = query.get('ticket_id') || '10482';
   const subdomain =
@@ -46,6 +54,7 @@ export function App() {
   const [dashTab, setDashTab] = useState<DashTab>(initial.tab);
   const [colorScheme, setColorScheme] = useState<ColorScheme>(() => readInitialColorScheme());
   const [inZendesk, setInZendesk] = useState(false);
+  const [zafLocation, setZafLocation] = useState<string | null>(null);
   const [zafReady, setZafReady] = useState(!initial.hidePreviewBar);
   const [ticketId, setTicketId] = useState(initial.ticketId);
   const [subdomain, setSubdomain] = useState(initial.subdomain);
@@ -56,6 +65,9 @@ export function App() {
   const [bootError, setBootError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const zafResizeRef = useRef<(heightPx: number) => void>(() => {});
+  const zafOpenNavBarRef = useRef<(tab?: string) => Promise<boolean>>(async () => false);
+  const zafOpenTicketRef = useRef<(ticketId: string) => Promise<boolean>>(async () => false);
+  const sidebarHostRef = useRef<HTMLDivElement | null>(null);
 
   const handleSidebarResize = useCallback((heightPx: number) => {
     zafResizeRef.current(heightPx);
@@ -65,13 +77,61 @@ export function App() {
     applyColorSchemeToDocument(colorScheme);
   }, [colorScheme]);
 
+  const isEmbedded = inZendesk || initial.hidePreviewBar;
+  const isSidebarHost =
+    isEmbedded && (zafLocation === 'ticket_sidebar' || (zafLocation === null && view === 'sidebar'));
+
   useEffect(() => {
-    const isEmbeddedSidebar = view === 'sidebar' && (inZendesk || initial.hidePreviewBar);
-    document.documentElement.classList.toggle('zaf-sidebar-mode', isEmbeddedSidebar);
+    document.documentElement.classList.toggle('zaf-sidebar-mode', isSidebarHost);
     return () => {
       document.documentElement.classList.remove('zaf-sidebar-mode');
     };
-  }, [view, inZendesk, initial.hidePreviewBar]);
+  }, [isSidebarHost]);
+
+  // Root-level height sync whenever hosted in Zendesk's ticket_sidebar slot (prevents dead space or inner scrollbars)
+  useEffect(() => {
+    if (!isSidebarHost) return;
+    const el = sidebarHostRef.current;
+    if (!el) return;
+
+    let rafId = 0;
+    const sync = () => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        const rectHeight = Math.ceil(el.getBoundingClientRect().height);
+        const scrollHeight = Math.ceil(el.scrollHeight);
+        const nextHeight = Math.max(rectHeight, scrollHeight);
+        if (nextHeight > 0) {
+          zafResizeRef.current(nextHeight + 2);
+        }
+      });
+    };
+
+    sync();
+    const t1 = window.setTimeout(sync, 120);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null;
+    ro?.observe(el);
+    const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(sync) : null;
+    mo?.observe(el, { childList: true, subtree: true, attributes: true, characterData: true });
+    window.addEventListener('resize', sync);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.clearTimeout(t1);
+      ro?.disconnect();
+      mo?.disconnect();
+      window.removeEventListener('resize', sync);
+    };
+  }, [isSidebarHost, view, zafReady]);
+
+  // Cross-iframe tab handoff when TicketSidebar opens full-screen nav_bar Dashboard
+  useEffect(() => {
+    if (view !== 'dashboard') return;
+    return subscribeNavTabHandoff((rawTab) => {
+      const next = normalizeDashTab(rawTab);
+      if (next) setDashTab(next);
+    });
+  }, [view]);
 
   function notify(msg: string) {
     setToast(msg);
@@ -81,13 +141,17 @@ export function App() {
   useEffect(() => {
     let active = true;
     let unsubscribeTheme: (() => void) | null = null;
+    let unsubscribePane: (() => void) | null = null;
 
     async function boot() {
       const bridge = await initZafBridge(initial.ticketId);
       if (!active) return;
 
       zafResizeRef.current = bridge.resize;
+      zafOpenNavBarRef.current = bridge.openNavBar;
+      zafOpenTicketRef.current = bridge.openTicket;
       setInZendesk(bridge.inZendesk);
+      setZafLocation(bridge.location);
       setTicketId(bridge.ticketId);
       setColorScheme(bridge.colorScheme);
       applyColorSchemeToDocument(bridge.colorScheme);
@@ -95,6 +159,11 @@ export function App() {
         if (!active) return;
         setColorScheme(nextScheme);
         applyColorSchemeToDocument(nextScheme);
+      });
+      unsubscribePane = bridge.onPaneActivated(() => {
+        if (!active) return;
+        const pending = normalizeDashTab(consumePendingNavTab());
+        if (pending) setDashTab(pending);
       });
 
       let client = api;
@@ -129,8 +198,40 @@ export function App() {
     return () => {
       active = false;
       unsubscribeTheme?.();
+      unsubscribePane?.();
     };
   }, []);
+
+  const handleOpenDashboardFromSidebar = useCallback(
+    async (targetTab?: DashTab) => {
+      const resolvedTab: DashTab = targetTab ?? 'overview';
+      if (inZendesk) {
+        const routed = await zafOpenNavBarRef.current(resolvedTab);
+        if (routed) {
+          return;
+        }
+      }
+      setDashTab(resolvedTab);
+      setView('dashboard');
+    },
+    [inZendesk],
+  );
+
+  const handleInspectTicketFromDashboard = useCallback(
+    async (id: string) => {
+      if (inZendesk) {
+        if (/^\d+$/.test(id)) {
+          const routed = await zafOpenTicketRef.current(id);
+          if (routed) return;
+        }
+        notify(`Ticket #${id} is a manual scan record`);
+        return;
+      }
+      setTicketId(id);
+      setView('sidebar');
+    },
+    [inZendesk],
+  );
 
   if (bootError) {
     return (
@@ -154,7 +255,7 @@ export function App() {
   const showPreviewBar = !inZendesk && !initial.hidePreviewBar;
 
   return (
-    <>
+    <div ref={sidebarHostRef} className={isSidebarHost ? 'zaf-sidebar-host' : undefined}>
       {showPreviewBar && (
         <div className="preview-bar">
           <span>
@@ -194,12 +295,11 @@ export function App() {
           ticketId={ticketId}
           subdomain={subdomain}
           oauthConnected={oauthConnected}
-          inZendesk={inZendesk || initial.hidePreviewBar}
+          inZendesk={isEmbedded}
           standaloneFrame={showPreviewBar}
           onResize={handleSidebarResize}
           onOpenDashboard={(targetTab) => {
-            if (targetTab) setDashTab(targetTab);
-            setView('dashboard');
+            void handleOpenDashboardFromSidebar(targetTab);
           }}
           onNotify={notify}
         />
@@ -208,10 +308,10 @@ export function App() {
           api={api}
           activeTab={dashTab}
           colorScheme={colorScheme}
+          inZendesk={isEmbedded}
           onTabChange={setDashTab}
           onInspectTicket={(id) => {
-            setTicketId(id);
-            setView('sidebar');
+            void handleInspectTicketFromDashboard(id);
           }}
           onNotify={notify}
         />
@@ -222,6 +322,6 @@ export function App() {
           {toast}
         </div>
       )}
-    </>
+    </div>
   );
 }

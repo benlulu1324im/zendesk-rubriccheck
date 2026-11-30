@@ -38,6 +38,7 @@ interface Props {
   api: ApiClient;
   activeTab: DashTab;
   colorScheme: ColorScheme;
+  inZendesk?: boolean;
   onTabChange: (tab: DashTab) => void;
   onInspectTicket: (ticketId: string) => void;
   onNotify: (msg: string) => void;
@@ -72,6 +73,7 @@ export function Dashboard({
   api,
   activeTab,
   colorScheme,
+  inZendesk = false,
   onTabChange,
   onInspectTicket,
   onNotify,
@@ -204,6 +206,9 @@ export function Dashboard({
   }, []);
 
   const currentPlanDef = overview ? PLAN_CATALOG[overview.tenant.planTier] : PLAN_CATALOG.free;
+  const isAdmin = overview?.currentUser ? overview.currentUser.role === 'admin' : true;
+  const canManageBilling = billing?.canManageBilling ?? isAdmin;
+  const isAttachmentOnlyInput = Boolean(simFile && simTranscript.trim().length === 0);
   const quotaPct = overview
     ? Math.min(
         100,
@@ -232,6 +237,21 @@ export function Dashboard({
       const res = await api.redactFinding(findingId);
       setConfirmQueueId(null);
       onNotify(`Attachment #${res.finding.attachmentId} redacted`);
+      await refreshAll();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusyQueueId(null);
+    }
+  }
+
+  async function handleDismissFromQueue(findingId: string) {
+    setBusyQueueId(findingId);
+    setError(null);
+    try {
+      await api.dismissFinding(findingId);
+      setConfirmQueueId(null);
+      onNotify('Alert dismissed');
       await refreshAll();
     } catch (err) {
       setError((err as Error).message);
@@ -411,10 +431,16 @@ export function Dashboard({
           evaluation: res.evaluation,
           piiFindings: res.piiFindings,
         });
+        const isPiiOnly =
+          res.evaluation.scanMode === 'pii_only' || res.evaluation.criteriaResults.length === 0;
         onNotify(
-          `Scan complete: ${res.evaluation.overallScore}/100 · ${
-            res.evaluation.piiDetected ? 'PII flagged' : 'No PII detected'
-          }`,
+          isPiiOnly
+            ? res.evaluation.piiDetected
+              ? 'Attachment scan complete · PII detected'
+              : 'Attachment scan complete · No PII detected'
+            : `Scan complete: ${res.evaluation.overallScore}/100 · ${
+                res.evaluation.piiDetected ? 'PII flagged' : 'No PII detected'
+              }`,
         );
       }
       await refreshAll();
@@ -439,7 +465,20 @@ export function Dashboard({
     if (billing.environment !== 'production' && window.Paddle.Environment) {
       window.Paddle.Environment.set(billing.environment);
     }
-    window.Paddle.Initialize({ token: billing.clientToken });
+    window.Paddle.Initialize({
+      token: billing.clientToken,
+      eventCallback: (ev) => {
+        if (ev?.name === 'checkout.completed') {
+          onNotify('Subscription confirmed · syncing workspace plan…');
+          window.setTimeout(() => {
+            void refreshAll();
+          }, 2500);
+          window.setTimeout(() => {
+            void refreshAll();
+          }, 6000);
+        }
+      },
+    });
     window.Paddle.Checkout.open({
       items: [{ priceId, quantity: 1 }],
       customData: {
@@ -500,17 +539,19 @@ export function Dashboard({
 
   return (
     <div className="dash-shell">
-      <header className="dash-topbar">
+      <header className={`dash-topbar ${inZendesk ? 'embedded' : ''}`}>
         <div className="dash-topbar-left">
-          <div className="dash-brand">
-            <BrandMark size={24} />
-            <div>
-              <div className="dash-brand-name">RubricCheck QA</div>
-              <div className="dash-brand-sub mono">
-                {overview ? `${overview.tenant.zendeskSubdomain}.zendesk.com` : 'Loading…'}
+          {!inZendesk && (
+            <div className="dash-brand">
+              <BrandMark size={24} />
+              <div>
+                <div className="dash-brand-name">RubricCheck QA</div>
+                <div className="dash-brand-sub mono">
+                  {overview ? `${overview.tenant.zendeskSubdomain}.zendesk.com` : 'Loading…'}
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
           <nav className="dash-nav" aria-label="Dashboard sections">
             {(
@@ -538,6 +579,14 @@ export function Dashboard({
         </div>
 
         <div className="dash-topbar-right">
+          {inZendesk && overview && (
+            <>
+              <span className="dash-sub-chip mono">
+                {overview.tenant.zendeskSubdomain}.zendesk.com
+              </span>
+              <span className="dash-topbar-divider" aria-hidden="true" />
+            </>
+          )}
           <span className="conn-indicator">
             <span
               className="conn-dot"
@@ -714,13 +763,22 @@ export function Dashboard({
                               {overview.openPiiFindings.map((f) => (
                                 <tr key={f.id}>
                                   <td>
-                                    <button
-                                      type="button"
-                                      className="btn-link mono"
-                                      onClick={() => onInspectTicket(f.ticketId)}
-                                    >
-                                      #{f.ticketId}
-                                    </button>
+                                    {/^\d+$/.test(f.ticketId) || !inZendesk ? (
+                                      <button
+                                        type="button"
+                                        className="btn-link mono"
+                                        onClick={() => onInspectTicket(f.ticketId)}
+                                      >
+                                        #{f.ticketId}
+                                      </button>
+                                    ) : (
+                                      <span
+                                        className="mono"
+                                        style={{ fontSize: 12.5, color: 'var(--zd-fg-subtle)' }}
+                                      >
+                                        Manual
+                                      </span>
+                                    )}
                                   </td>
                                   <td className="mono" style={{ fontSize: 12.5 }}>
                                     #{f.attachmentId}
@@ -738,7 +796,16 @@ export function Dashboard({
                                     {Math.round(f.maxProbability * 100)}%
                                   </td>
                                   <td>
-                                    {confirmQueueId === f.id ? (
+                                    {f.commentId === '0' || !/^\d+$/.test(f.ticketId) ? (
+                                      <button
+                                        type="button"
+                                        className="btn btn-secondary btn-xs"
+                                        disabled={busyQueueId === f.id}
+                                        onClick={() => void handleDismissFromQueue(f.id)}
+                                      >
+                                        {busyQueueId === f.id ? 'Dismissing…' : 'Dismiss'}
+                                      </button>
+                                    ) : confirmQueueId === f.id ? (
                                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                                         <button
                                           type="button"
@@ -811,56 +878,79 @@ export function Dashboard({
                             </tr>
                           </thead>
                           <tbody>
-                            {overview.recentEvaluations.map((ev) => (
-                              <tr key={ev.id}>
-                                <td>
-                                  <button
-                                    type="button"
-                                    className="btn-link mono"
-                                    onClick={() => onInspectTicket(ev.ticketId)}
+                            {overview.recentEvaluations.map((ev) => {
+                              const isPiiOnly =
+                                ev.scanMode === 'pii_only' || ev.criteriaResults.length === 0;
+                              return (
+                                <tr key={ev.id}>
+                                  <td>
+                                    {/^\d+$/.test(ev.ticketId) || !inZendesk ? (
+                                      <button
+                                        type="button"
+                                        className="btn-link mono"
+                                        onClick={() => onInspectTicket(ev.ticketId)}
+                                      >
+                                        #{ev.ticketId}
+                                      </button>
+                                    ) : (
+                                      <span
+                                        className="mono"
+                                        style={{ fontSize: 12.5, color: 'var(--zd-fg-subtle)' }}
+                                      >
+                                        Manual
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td style={{ minWidth: 185 }}>{ev.rubricName}</td>
+                                  <td
+                                    className="mono"
+                                    style={{ fontSize: 12.5, color: 'var(--zd-fg-subtle)' }}
                                   >
-                                    #{ev.ticketId}
-                                  </button>
-                                </td>
-                                <td style={{ minWidth: 185 }}>{ev.rubricName}</td>
-                                <td
-                                  className="mono"
-                                  style={{ fontSize: 12.5, color: 'var(--zd-fg-subtle)' }}
-                                >
-                                  {ev.assigneeId}
-                                </td>
-                                <td className="num" style={{ fontWeight: 700 }}>
-                                  {ev.overallScore}/100
-                                </td>
-                                <td>
-                                  <span
-                                    className={`badge ${
-                                      ev.hasCriticalFail
-                                        ? 'badge-danger'
-                                        : ev.passed
-                                          ? 'badge-pass'
-                                          : 'badge-warn'
-                                    }`}
-                                  >
-                                    {ev.hasCriticalFail
-                                      ? 'Critical fail'
-                                      : ev.passed
-                                        ? 'Pass'
-                                        : 'Needs coaching'}
-                                  </span>
-                                </td>
-                                <td>
-                                  {ev.piiDetected ? (
-                                    <span className="badge badge-danger">Flagged</span>
-                                  ) : (
-                                    <span className="badge badge-neutral">Clean</span>
-                                  )}
-                                </td>
-                                <td className="num" style={{ color: 'var(--zd-fg-subtle)' }}>
-                                  {formatRelativeTime(ev.evaluatedAt)}
-                                </td>
-                              </tr>
-                            ))}
+                                    {ev.assigneeId}
+                                  </td>
+                                  <td className="num" style={{ fontWeight: 700 }}>
+                                    {isPiiOnly ? (
+                                      <span style={{ color: 'var(--zd-fg-muted)', fontWeight: 500 }}>
+                                        —
+                                      </span>
+                                    ) : (
+                                      `${ev.overallScore}/100`
+                                    )}
+                                  </td>
+                                  <td>
+                                    {isPiiOnly ? (
+                                      <span className="badge badge-neutral">PII scan</span>
+                                    ) : (
+                                      <span
+                                        className={`badge ${
+                                          ev.hasCriticalFail
+                                            ? 'badge-danger'
+                                            : ev.passed
+                                              ? 'badge-pass'
+                                              : 'badge-warn'
+                                        }`}
+                                      >
+                                        {ev.hasCriticalFail
+                                          ? 'Critical fail'
+                                          : ev.passed
+                                            ? 'Pass'
+                                            : 'Needs coaching'}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td>
+                                    {ev.piiDetected ? (
+                                      <span className="badge badge-danger">Flagged</span>
+                                    ) : (
+                                      <span className="badge badge-neutral">Clean</span>
+                                    )}
+                                  </td>
+                                  <td className="num" style={{ color: 'var(--zd-fg-subtle)' }}>
+                                    {formatRelativeTime(ev.evaluatedAt)}
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -892,40 +982,55 @@ export function Dashboard({
                         ))}
                         {!editingId && <option value="__new__">{draft.name} (Unsaved)</option>}
                       </select>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        disabled={savingRubric || !isRubricDirty}
-                        onClick={() => void handleSaveRubric()}
-                      >
-                        {savingRubric ? 'Saving…' : isRubricDirty ? 'Save changes' : 'Saved'}
-                      </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={savingRubric || !isRubricDirty}
+                          onClick={() => void handleSaveRubric()}
+                        >
+                          {savingRubric ? 'Saving…' : isRubricDirty ? 'Save changes' : 'Saved'}
+                        </button>
+                      )}
                     </div>
                   </div>
 
-                  <section className="surface">
-                    {/* Templates Strip */}
-                    <div className="surface-head">
-                      <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--zd-fg-subtle)' }}>
-                        Templates
+                  {!isAdmin && (
+                    <div className="readonly-notice" role="status">
+                      <LockIcon size={14} />
+                      <span>
+                        Read-only view · Only Zendesk admins can create, edit, or delete QA rubrics.
                       </span>
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                        {templates.map((tpl) => (
-                          <button
-                            key={tpl.name}
-                            type="button"
-                            className="btn btn-secondary btn-xs"
-                            onClick={() => {
-                              loadDraftFromRubric({ ...tpl, isDefault: false }, null);
-                              onNotify(`Loaded ${tpl.name.split(' ')[0]} template`);
-                            }}
-                          >
-                            <PlusIcon size={12} />
-                            {tpl.name.split(' ')[0]}
-                          </button>
-                        ))}
-                      </div>
                     </div>
+                  )}
+
+                  <section className="surface">
+                    {/* Templates Strip (Admin only) */}
+                    {isAdmin && (
+                      <div className="surface-head">
+                        <span
+                          style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--zd-fg-subtle)' }}
+                        >
+                          Templates
+                        </span>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          {templates.map((tpl) => (
+                            <button
+                              key={tpl.name}
+                              type="button"
+                              className="btn btn-secondary btn-xs"
+                              onClick={() => {
+                                loadDraftFromRubric({ ...tpl, isDefault: false }, null);
+                                onNotify(`Loaded ${tpl.name.split(' ')[0]} template`);
+                              }}
+                            >
+                              <PlusIcon size={12} />
+                              {tpl.name.split(' ')[0]}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {/* Section 1: General */}
                     <div className="surface-section">
@@ -938,6 +1043,7 @@ export function Dashboard({
                           <input
                             id="rubric-name"
                             className="input"
+                            disabled={!isAdmin}
                             value={draft.name}
                             onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                           />
@@ -950,6 +1056,7 @@ export function Dashboard({
                             min={0}
                             max={100}
                             className="input mono"
+                            disabled={!isAdmin}
                             value={draft.passScoreThreshold}
                             onChange={(e) =>
                               setDraft({ ...draft, passScoreThreshold: Number(e.target.value) })
@@ -988,24 +1095,26 @@ export function Dashboard({
                             Scored in a single automated evaluation pass.
                           </p>
                         </div>
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => addCriterion('score')}
-                          >
-                            <PlusIcon size={13} />
-                            0–4 scale
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => addCriterion('noul')}
-                          >
-                            <PlusIcon size={13} />
-                            Yes/No
-                          </button>
-                        </div>
+                        {isAdmin && (
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => addCriterion('score')}
+                            >
+                              <PlusIcon size={13} />
+                              0–4 scale
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => addCriterion('noul')}
+                            >
+                              <PlusIcon size={13} />
+                              Yes/No
+                            </button>
+                          </div>
+                        )}
                       </div>
 
                       <div className="crit-accordion">
@@ -1041,6 +1150,7 @@ export function Dashboard({
                                       <label>Label</label>
                                       <input
                                         className="input"
+                                        disabled={!isAdmin}
                                         value={c.label}
                                         onChange={(e) => {
                                           const next = [...draft.criteria];
@@ -1057,6 +1167,7 @@ export function Dashboard({
                                           min={1}
                                           max={100}
                                           className="input mono"
+                                          disabled={!isAdmin}
                                           value={c.weight}
                                           onChange={(e) => {
                                             const next = [...draft.criteria];
@@ -1064,7 +1175,7 @@ export function Dashboard({
                                             setDraft({ ...draft, criteria: next });
                                           }}
                                         />
-                                        {draft.criteria.length > 1 && (
+                                        {isAdmin && draft.criteria.length > 1 && (
                                           <button
                                             type="button"
                                             className="btn btn-ghost btn-sm"
@@ -1088,6 +1199,7 @@ export function Dashboard({
                                     <label>Evaluation instruction</label>
                                     <textarea
                                       className="textarea"
+                                      disabled={!isAdmin}
                                       value={c.instructions}
                                       onChange={(e) => {
                                         const next = [...draft.criteria];
@@ -1106,12 +1218,13 @@ export function Dashboard({
                                         marginTop: 12,
                                         fontSize: 13,
                                         fontWeight: 500,
-                                        cursor: 'pointer',
+                                        cursor: isAdmin ? 'pointer' : 'not-allowed',
                                       }}
                                     >
                                       <span className="switch">
                                         <input
                                           type="checkbox"
+                                          disabled={!isAdmin}
                                           checked={Boolean(c.criticalFail)}
                                           onChange={(e) => {
                                             const next = [...draft.criteria];
@@ -1152,6 +1265,7 @@ export function Dashboard({
                               <span className="switch">
                                 <input
                                   type="checkbox"
+                                  disabled={!isAdmin}
                                   checked={isChecked}
                                   onChange={(e) =>
                                     setDraft({
@@ -1184,13 +1298,14 @@ export function Dashboard({
                               gap: 10,
                               fontSize: 13.5,
                               fontWeight: 600,
-                              cursor: currentPlanDef.autoRedact ? 'pointer' : 'not-allowed',
+                              cursor:
+                                isAdmin && currentPlanDef.autoRedact ? 'pointer' : 'not-allowed',
                             }}
                           >
                             <span className="switch">
                               <input
                                 type="checkbox"
-                                disabled={!currentPlanDef.autoRedact}
+                                disabled={!isAdmin || !currentPlanDef.autoRedact}
                                 checked={draft.piiConfig.autoRedactEnabled}
                                 onChange={(e) => {
                                   if (e.target.checked) {
@@ -1225,7 +1340,7 @@ export function Dashboard({
                             Off by default. Requires &ge;95% probability and confidence.
                           </p>
 
-                          {showAutoRedactConfirm && (
+                          {isAdmin && showAutoRedactConfirm && (
                             <div
                               className="danger-box"
                               role="alertdialog"
@@ -1318,6 +1433,7 @@ export function Dashboard({
                                 max={0.99}
                                 step={0.01}
                                 className="input mono"
+                                disabled={!isAdmin}
                                 value={Math.max(0.95, draft.piiConfig.autoRedactThreshold)}
                                 onChange={(e) =>
                                   setDraft({
@@ -1341,6 +1457,7 @@ export function Dashboard({
                           <select
                             id="img-res"
                             className="select"
+                            disabled={!isAdmin}
                             value={draft.piiConfig.imageResolution}
                             onChange={(e) =>
                               setDraft({
@@ -1372,6 +1489,7 @@ export function Dashboard({
                         <input
                           id="rubric-exclude-tags"
                           className="input mono"
+                          disabled={!isAdmin}
                           placeholder="internal_qa_skip, auto_closed, spam"
                           value={excludeTagsInput}
                           onChange={(e) => setExcludeTagsInput(e.target.value)}
@@ -1390,7 +1508,7 @@ export function Dashboard({
                               Scale
                             </span>
                           </div>
-                          {!currentPlanDef.multiBrand && (
+                          {isAdmin && !currentPlanDef.multiBrand && (
                             <button
                               type="button"
                               className="btn-link"
@@ -1408,7 +1526,7 @@ export function Dashboard({
                             <input
                               id="rubric-brand-ids"
                               className="input mono"
-                              disabled={!currentPlanDef.multiBrand}
+                              disabled={!isAdmin || !currentPlanDef.multiBrand}
                               placeholder="360001234567, 360009876543"
                               value={brandIdsInput}
                               onChange={(e) => setBrandIdsInput(e.target.value)}
@@ -1419,7 +1537,7 @@ export function Dashboard({
                             <input
                               id="rubric-group-ids"
                               className="input mono"
-                              disabled={!currentPlanDef.multiBrand}
+                              disabled={!isAdmin || !currentPlanDef.multiBrand}
                               placeholder="440012345678, 440098765432"
                               value={groupIdsInput}
                               onChange={(e) => setGroupIdsInput(e.target.value)}
@@ -1432,8 +1550,8 @@ export function Dashboard({
                       </div>
                     </div>
 
-                    {/* Delete Rubric Only (2-step safe confirmation, no duplicate Save button) */}
-                    {editingId && rubrics.length > 1 && (
+                    {/* Delete Rubric Only (Admin only, 2-step safe confirmation) */}
+                    {isAdmin && editingId && rubrics.length > 1 && (
                       <div className="calm-row">
                         <span style={{ fontSize: 12.5, color: 'var(--zd-fg-muted)' }}>
                           Remove this rubric permanently
@@ -1680,7 +1798,11 @@ export function Dashboard({
                             disabled={simRunning || (!simFile && simTranscript.trim().length < 5)}
                             onClick={() => void handleRunSimulation()}
                           >
-                            {simRunning ? 'Scanning…' : 'Run scan'}
+                            {simRunning
+                              ? 'Scanning…'
+                              : isAttachmentOnlyInput
+                                ? 'Scan attachment'
+                                : 'Run scan'}
                           </button>
                           {(simFile || simTranscript || simTicketId || simResult) && (
                             <button
@@ -1694,134 +1816,251 @@ export function Dashboard({
                           )}
                         </div>
                         <span className="field-hint">
-                          Zero ticket content stored · Results appear below
+                          {isAttachmentOnlyInput
+                            ? 'Attachment-only PII scan · No conversation scoring'
+                            : 'Zero ticket content stored · Results appear below'}
                         </span>
                       </div>
                     </div>
                   </section>
 
                   {/* Inline Live Scan Result Card */}
-                  {simResult && (
-                    <section className="surface" aria-live="polite">
-                      <div className="surface-head">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                          <h2 className="surface-title">Scan result</h2>
-                          <span
-                            className={`badge ${
-                              simResult.evaluation.hasCriticalFail
-                                ? 'badge-danger'
-                                : simResult.evaluation.passed
-                                  ? 'badge-pass'
-                                  : 'badge-warn'
-                            }`}
-                          >
-                            {simResult.evaluation.hasCriticalFail
-                              ? 'Critical fail'
-                              : simResult.evaluation.passed
-                                ? 'Pass'
-                                : 'Needs coaching'}
-                          </span>
-                          <span className="field-hint num">
-                            {formatEvaluatedLabel(simResult.evaluation.evaluatedAt)} ·{' '}
-                            {simResult.evaluation.attachmentCount} attachment
-                            {simResult.evaluation.attachmentCount === 1 ? '' : 's'}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          className="btn-link"
-                          style={{ fontSize: 12.5 }}
-                          onClick={() => onTabChange('overview')}
-                        >
-                          View in Overview
-                        </button>
-                      </div>
+                  {simResult &&
+                    (() => {
+                      const isPiiOnly =
+                        simResult.evaluation.scanMode === 'pii_only' ||
+                        simResult.evaluation.criteriaResults.length === 0;
 
-                      <div className="surface-body">
-                        <div className="scan-result-top">
-                          <div>
-                            <div className="sb-score-figure num">
-                              <span className="sb-score-num">
-                                {simResult.evaluation.overallScore}
-                              </span>
-                              <span className="sb-score-denom">/100</span>
-                            </div>
-                            <div className="sb-rubric-name">{simResult.evaluation.rubricName}</div>
-                          </div>
-
-                          {simResult.evaluation.piiDetected ? (
-                            <div className="scan-result-pii-alert">
-                              <div className="sb-pii-alert-head">
-                                <ShieldAlertIcon size={15} />
-                                <span>
-                                  Sensitive data detected ({simResult.evaluation.piiSeverity})
-                                </span>
-                              </div>
+                      if (isPiiOnly) {
+                        return (
+                          <section className="surface" aria-live="polite">
+                            <div className="surface-head">
                               <div
                                 style={{
                                   display: 'flex',
-                                  gap: 6,
+                                  alignItems: 'center',
+                                  gap: 10,
                                   flexWrap: 'wrap',
-                                  marginTop: 6,
                                 }}
                               >
-                                {simResult.evaluation.piiResults
-                                  .filter((p) => p.flagged)
-                                  .map((p) => (
-                                    <span key={p.category} className="badge badge-danger num">
-                                      {p.label} · {Math.round(p.probability * 100)}%
-                                    </span>
-                                  ))}
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="scan-result-pii-clean">
-                              <ShieldCheckIcon size={15} />
-                              <span>No PII detected · In-memory scan</span>
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="scan-result-criteria">
-                          {simResult.evaluation.criteriaResults.map((c) => (
-                            <div key={c.criterionId} className="scan-result-crit-row">
-                              <span className="sb-criterion-left">
+                                <h2 className="surface-title">Attachment PII scan</h2>
                                 <span
-                                  className="sb-dot"
-                                  style={{
-                                    background: c.criticalFailed
-                                      ? 'var(--zd-danger-bg)'
-                                      : c.passed
-                                        ? 'var(--zd-success-bg)'
-                                        : 'var(--zd-warning-bg)',
-                                  }}
-                                />
-                                <span style={{ fontSize: 13, fontWeight: 500 }}>{c.label}</span>
-                              </span>
-                              <span
-                                className="num"
-                                style={{
-                                  fontSize: 12.5,
-                                  fontWeight: 600,
-                                  color: c.criticalFailed
-                                    ? 'var(--zd-danger-fg)'
-                                    : c.passed
-                                      ? 'var(--zd-success-fg)'
-                                      : 'var(--zd-warning-fg)',
-                                }}
+                                  className={`badge ${
+                                    simResult.evaluation.piiDetected ? 'badge-danger' : 'badge-pass'
+                                  }`}
+                                >
+                                  {simResult.evaluation.piiDetected
+                                    ? 'PII detected'
+                                    : 'No PII detected'}
+                                </span>
+                                <span className="field-hint num">
+                                  {formatEvaluatedLabel(simResult.evaluation.evaluatedAt)} ·{' '}
+                                  {simResult.evaluation.attachmentCount} attachment
+                                  {simResult.evaluation.attachmentCount === 1 ? '' : 's'}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                className="btn-link"
+                                style={{ fontSize: 12.5 }}
+                                onClick={() => onTabChange('overview')}
                               >
-                                {c.kind === 'score'
-                                  ? `${c.rawValue.toFixed(1)}/${c.maxValue}`
-                                  : c.passed
+                                View in Overview
+                              </button>
+                            </div>
+
+                            <div className="surface-body">
+                              {simResult.evaluation.piiDetected ? (
+                                <div
+                                  className="scan-result-pii-alert"
+                                  style={{ maxWidth: 'none' }}
+                                >
+                                  <div className="sb-pii-alert-head">
+                                    <ShieldAlertIcon size={15} />
+                                    <span>
+                                      Sensitive data detected (
+                                      {simResult.evaluation.piiSeverity.toUpperCase()})
+                                    </span>
+                                  </div>
+                                  <div
+                                    style={{
+                                      display: 'flex',
+                                      gap: 6,
+                                      flexWrap: 'wrap',
+                                      marginTop: 8,
+                                    }}
+                                  >
+                                    {simResult.evaluation.piiResults
+                                      .filter((p) => p.flagged)
+                                      .map((p) => (
+                                        <span key={p.category} className="badge badge-danger num">
+                                          {p.label} · {Math.round(p.probability * 100)}%
+                                        </span>
+                                      ))}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="scan-result-pii-clean">
+                                  <ShieldCheckIcon size={15} />
+                                  <span>
+                                    No exposed PII or secrets detected · Processed in ephemeral
+                                    memory
+                                  </span>
+                                </div>
+                              )}
+
+                              {simResult.evaluation.piiResults.length > 0 && (
+                                <div className="pii-only-grid">
+                                  {simResult.evaluation.piiResults.map((p) => (
+                                    <div key={p.category} className="pii-only-row">
+                                      <span style={{ fontWeight: 500 }}>{p.label}</span>
+                                      {p.flagged ? (
+                                        <span className="badge badge-danger num">
+                                          Flagged · {Math.round(p.probability * 100)}%
+                                        </span>
+                                      ) : (
+                                        <span className="badge badge-neutral">Clear</span>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </section>
+                        );
+                      }
+
+                      return (
+                        <section className="surface" aria-live="polite">
+                          <div className="surface-head">
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 10,
+                                flexWrap: 'wrap',
+                              }}
+                            >
+                              <h2 className="surface-title">Scan result</h2>
+                              <span
+                                className={`badge ${
+                                  simResult.evaluation.hasCriticalFail
+                                    ? 'badge-danger'
+                                    : simResult.evaluation.passed
+                                      ? 'badge-pass'
+                                      : 'badge-warn'
+                                }`}
+                              >
+                                {simResult.evaluation.hasCriticalFail
+                                  ? 'Critical fail'
+                                  : simResult.evaluation.passed
                                     ? 'Pass'
-                                    : 'Fail'}
+                                    : 'Needs coaching'}
+                              </span>
+                              <span className="field-hint num">
+                                {formatEvaluatedLabel(simResult.evaluation.evaluatedAt)} ·{' '}
+                                {simResult.evaluation.attachmentCount} attachment
+                                {simResult.evaluation.attachmentCount === 1 ? '' : 's'}
                               </span>
                             </div>
-                          ))}
-                        </div>
-                      </div>
-                    </section>
-                  )}
+                            <button
+                              type="button"
+                              className="btn-link"
+                              style={{ fontSize: 12.5 }}
+                              onClick={() => onTabChange('overview')}
+                            >
+                              View in Overview
+                            </button>
+                          </div>
+
+                          <div className="surface-body">
+                            <div className="scan-result-top">
+                              <div>
+                                <div className="sb-score-figure num">
+                                  <span className="sb-score-num">
+                                    {simResult.evaluation.overallScore}
+                                  </span>
+                                  <span className="sb-score-denom">/100</span>
+                                </div>
+                                <div className="sb-rubric-name">
+                                  {simResult.evaluation.rubricName}
+                                </div>
+                              </div>
+
+                              {simResult.evaluation.piiDetected ? (
+                                <div className="scan-result-pii-alert">
+                                  <div className="sb-pii-alert-head">
+                                    <ShieldAlertIcon size={15} />
+                                    <span>
+                                      Sensitive data detected ({simResult.evaluation.piiSeverity})
+                                    </span>
+                                  </div>
+                                  <div
+                                    style={{
+                                      display: 'flex',
+                                      gap: 6,
+                                      flexWrap: 'wrap',
+                                      marginTop: 6,
+                                    }}
+                                  >
+                                    {simResult.evaluation.piiResults
+                                      .filter((p) => p.flagged)
+                                      .map((p) => (
+                                        <span key={p.category} className="badge badge-danger num">
+                                          {p.label} · {Math.round(p.probability * 100)}%
+                                        </span>
+                                      ))}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="scan-result-pii-clean">
+                                  <ShieldCheckIcon size={15} />
+                                  <span>No PII detected · In-memory scan</span>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="scan-result-criteria">
+                              {simResult.evaluation.criteriaResults.map((c) => (
+                                <div key={c.criterionId} className="scan-result-crit-row">
+                                  <span className="sb-criterion-left">
+                                    <span
+                                      className="sb-dot"
+                                      style={{
+                                        background: c.criticalFailed
+                                          ? 'var(--zd-danger-bg)'
+                                          : c.passed
+                                            ? 'var(--zd-success-bg)'
+                                            : 'var(--zd-warning-bg)',
+                                      }}
+                                    />
+                                    <span style={{ fontSize: 13, fontWeight: 500 }}>{c.label}</span>
+                                  </span>
+                                  <span
+                                    className="num"
+                                    style={{
+                                      fontSize: 12.5,
+                                      fontWeight: 600,
+                                      color: c.criticalFailed
+                                        ? 'var(--zd-danger-fg)'
+                                        : c.passed
+                                          ? 'var(--zd-success-fg)'
+                                          : 'var(--zd-warning-fg)',
+                                    }}
+                                  >
+                                    {c.kind === 'score'
+                                      ? `${c.rawValue.toFixed(1)}/${c.maxValue}`
+                                      : c.passed
+                                        ? 'Pass'
+                                        : 'Fail'}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </section>
+                      );
+                    })()}
                 </>
               )}
 
@@ -1831,6 +2070,16 @@ export function Dashboard({
                   <div className="page-head">
                     <h1 className="page-title">Billing</h1>
                   </div>
+
+                  {!canManageBilling && (
+                    <div className="readonly-notice" role="status">
+                      <LockIcon size={14} />
+                      <span>
+                        Read-only view · Workspace connection and subscription billing are managed
+                        by Zendesk admins.
+                      </span>
+                    </div>
+                  )}
 
                   {/* Clean Single-Row Zendesk Workspace Connection */}
                   <section className="surface">
@@ -1856,19 +2105,23 @@ export function Dashboard({
                         </span>
                       </div>
 
-                      <a
-                        className={`btn ${
-                          overview.tenant.oauthConnected ? 'btn-secondary btn-sm' : 'btn-primary btn-sm'
-                        }`}
-                        href={`/oauth/zendesk/start?subdomain=${encodeURIComponent(
-                          overview.tenant.zendeskSubdomain,
-                        )}`}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        {overview.tenant.oauthConnected ? 'Reconnect' : 'Connect Zendesk'}
-                        <ExternalIcon size={12} />
-                      </a>
+                      {canManageBilling && (
+                        <a
+                          className={`btn ${
+                            overview.tenant.oauthConnected
+                              ? 'btn-secondary btn-sm'
+                              : 'btn-primary btn-sm'
+                          }`}
+                          href={`/oauth/zendesk/start?subdomain=${encodeURIComponent(
+                            overview.tenant.zendeskSubdomain,
+                          )}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {overview.tenant.oauthConnected ? 'Reconnect' : 'Connect Zendesk'}
+                          <ExternalIcon size={12} />
+                        </a>
+                      )}
                     </div>
                   </section>
 
@@ -1900,7 +2153,7 @@ export function Dashboard({
                           </button>
                         </div>
 
-                        {billing.hasPortalAccess && (
+                        {canManageBilling && billing.hasPortalAccess && (
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
@@ -2016,10 +2269,14 @@ export function Dashboard({
                                   className={`btn ${
                                     tier === 'growth' ? 'btn-primary' : 'btn-secondary'
                                   }`}
-                                  disabled={isCurrent}
+                                  disabled={isCurrent || !canManageBilling}
                                   onClick={() => openPaddleCheckout(tier)}
                                 >
-                                  {isCurrent ? 'Current plan' : `Upgrade to ${p.name}`}
+                                  {isCurrent
+                                    ? 'Current plan'
+                                    : canManageBilling
+                                      ? `Upgrade to ${p.name}`
+                                      : 'Admin only'}
                                 </button>
                               )}
                             </div>

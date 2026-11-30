@@ -4,6 +4,7 @@ import {
   computeEvaluationFromDecisions,
   type PiiCategory,
   type RubricRecord,
+  type ScanMode,
 } from '@rubriccheck/shared';
 import type {
   EvaluationRecord,
@@ -27,6 +28,7 @@ export interface EvaluateInputBundle {
   rubricId?: string;
   writeBackToZendesk?: boolean;
   triggerSource?: 'webhook' | 'manual' | 'simulate';
+  scanMode?: ScanMode;
 }
 
 export interface EvaluationOutcome {
@@ -178,10 +180,13 @@ export class EvaluationOrchestrator {
       }
     }
 
+    const scanMode: ScanMode = input.scanMode === 'pii_only' ? 'pii_only' : 'full';
+    const piiOnly = scanMode === 'pii_only';
+
     const attachmentIds =
       input.attachmentIds ?? input.attachments.map((a) => String(a.attachmentId));
     const contentFingerprint = computeContentFingerprint(
-      input.lastCommentId,
+      `${scanMode}:${input.lastCommentId}`,
       attachmentIds,
       rubric.updatedAt,
     );
@@ -210,26 +215,120 @@ export class EvaluationOrchestrator {
       throw new QuotaExceededError(quota.used, quota.limit, tenant.planTier);
     }
 
-    const attachmentSnapshots = input.attachments.map((a) => ({
-      attachmentId: a.attachmentId,
-      commentId: a.commentId,
-      contentUrl: a.contentUrl,
-    }));
+    interface TargetedPiiAttachment {
+      attachmentId: string;
+      commentId: string;
+      contentUrl: string;
+      flaggedCategories: PiiCategory[];
+      maxProb: number;
+      maxConf: number;
+      eligibleForAutoRedact: boolean;
+    }
+
+    const attachmentCount = input.attachments.length;
+    let execResult;
+    let computed;
+    let targetedPiiAttachments: TargetedPiiAttachment[] = [];
 
     // Run multimodal evaluation while media buffers live transiently in RAM
-    let execResult;
     try {
-      execResult = await this.gemini.evaluate(rubric, input.transcriptText, input.attachments);
+      execResult = await this.gemini.evaluate(rubric, input.transcriptText, input.attachments, {
+        piiOnly,
+      });
+      computed = computeEvaluationFromDecisions(rubric, execResult.response, planDef.autoRedact, {
+        piiOnly,
+      });
+
+      if (computed.piiDetected) {
+        const overallCategories: PiiCategory[] = computed.piiResults
+          .filter((r) => r.flagged)
+          .map((r) => r.category);
+        const overallMaxProb = Math.max(...computed.piiResults.map((r) => r.probability), 0);
+        const overallMaxConf = Math.max(...computed.piiResults.map((r) => r.confidence), 0);
+
+        const needsPerAttachmentPinpoint =
+          input.attachments.length > 1 ||
+          (input.attachments.length === 1 &&
+            !piiOnly &&
+            input.transcriptText.trim().length > 0 &&
+            computed.piiAutoRedactEligible);
+
+        if (needsPerAttachmentPinpoint) {
+          // Surgical per-file PII verification in RAM so clean attachments on multi-file tickets are NEVER flagged or redacted
+          const perFileResults = await Promise.all(
+            input.attachments.map(async (att) => {
+              try {
+                const subExec = await this.gemini.evaluate(rubric, '', [att], { piiOnly: true });
+                const subComp = computeEvaluationFromDecisions(
+                  rubric,
+                  subExec.response,
+                  planDef.autoRedact,
+                  { piiOnly: true },
+                );
+                if (!subComp.piiDetected) return null;
+                const cats: PiiCategory[] = subComp.piiResults
+                  .filter((r) => r.flagged)
+                  .map((r) => r.category);
+                return {
+                  attachmentId: att.attachmentId,
+                  commentId: att.commentId,
+                  contentUrl: att.contentUrl,
+                  flaggedCategories: cats.length > 0 ? cats : overallCategories,
+                  maxProb: Math.max(...subComp.piiResults.map((r) => r.probability), 0),
+                  maxConf: Math.max(...subComp.piiResults.map((r) => r.confidence), 0),
+                  eligibleForAutoRedact: subComp.piiAutoRedactEligible,
+                } satisfies TargetedPiiAttachment;
+              } catch {
+                // Fail-safe: flag conservatively without auto-redacting if per-file probe fails
+                return {
+                  attachmentId: att.attachmentId,
+                  commentId: att.commentId,
+                  contentUrl: att.contentUrl,
+                  flaggedCategories: overallCategories,
+                  maxProb: overallMaxProb,
+                  maxConf: overallMaxConf,
+                  eligibleForAutoRedact: false,
+                } satisfies TargetedPiiAttachment;
+              }
+            }),
+          );
+          targetedPiiAttachments = perFileResults.filter(
+            (x): x is TargetedPiiAttachment => x !== null,
+          );
+        } else if (input.attachments.length === 1) {
+          const att = input.attachments[0];
+          targetedPiiAttachments = [
+            {
+              attachmentId: att.attachmentId,
+              commentId: att.commentId,
+              contentUrl: att.contentUrl,
+              flaggedCategories: overallCategories,
+              maxProb: overallMaxProb,
+              maxConf: overallMaxConf,
+              eligibleForAutoRedact: computed.piiAutoRedactEligible,
+            },
+          ];
+        }
+
+        // If PII was detected in conversation text only (no attachment contained PII), record a text finding
+        if (targetedPiiAttachments.length === 0) {
+          targetedPiiAttachments = [
+            {
+              attachmentId: `text_${input.ticketId}`,
+              commentId: '0',
+              contentUrl: '',
+              flaggedCategories: overallCategories,
+              maxProb: overallMaxProb,
+              maxConf: overallMaxConf,
+              eligibleForAutoRedact: false,
+            },
+          ];
+        }
+      }
     } finally {
       // Explicitly release attachment buffers immediately after inference (zero persistence)
       input.attachments.length = 0;
     }
-
-    const computed = computeEvaluationFromDecisions(
-      rubric,
-      execResult.response,
-      planDef.autoRedact,
-    );
 
     // Zero Ticket Content Storage: persist only ticketId, assigneeId, scores, and contentFingerprint
     const evaluation = await this.repo.saveEvaluation({
@@ -239,6 +338,7 @@ export class EvaluationOrchestrator {
       rubricId: rubric.id,
       rubricName: rubric.name,
       contentFingerprint,
+      scanMode,
       overallScore: computed.overallScore,
       passed: computed.passed,
       hasCriticalFail: computed.hasCriticalFail,
@@ -250,34 +350,17 @@ export class EvaluationOrchestrator {
       modelUsed: execResult.modelUsed,
       inputTokens: execResult.inputTokens,
       latencyMs: execResult.latencyMs,
-      attachmentCount: attachmentSnapshots.length,
+      attachmentCount,
     });
 
     const piiFindings: PiiFindingRecord[] = [];
     const autoRedactedAttachmentIds: string[] = [];
 
     if (computed.piiDetected) {
-      const flaggedCategories: PiiCategory[] = computed.piiResults
-        .filter((r) => r.flagged)
-        .map((r) => r.category);
-      const maxProb = Math.max(...computed.piiResults.map((r) => r.probability), 0);
-      const maxConf = Math.max(...computed.piiResults.map((r) => r.confidence), 0);
-
-      const targets =
-        attachmentSnapshots.length > 0
-          ? attachmentSnapshots
-          : [
-              {
-                attachmentId: `text_${input.ticketId}`,
-                commentId: '0',
-                contentUrl: '',
-              },
-            ];
-
-      for (const att of targets) {
+      for (const att of targetedPiiAttachments) {
         let status: PiiFindingRecord['status'] = 'flagged';
         if (
-          computed.piiAutoRedactEligible &&
+          att.eligibleForAutoRedact &&
           input.writeBackToZendesk &&
           tenant.oauthConnected &&
           att.contentUrl &&
@@ -304,25 +387,40 @@ export class EvaluationOrchestrator {
           ticketId: input.ticketId,
           commentId: att.commentId,
           attachmentId: att.attachmentId,
-          piiCategories: flaggedCategories,
-          maxProbability: maxProb,
-          confidence: maxConf,
+          piiCategories: att.flaggedCategories,
+          maxProbability: att.maxProb,
+          confidence: att.maxConf,
           status,
         });
         piiFindings.push(finding);
       }
     }
 
-    // Write QA & PII tags back to Zendesk when connected
+    // Write clean, mutually-exclusive QA & PII tags back to Zendesk when connected
     if (input.writeBackToZendesk && tenant.oauthConnected && rubric.autoTagConfig.writeTagsToZendesk) {
-      const tags: string[] = [
-        computed.passed ? rubric.autoTagConfig.passTag : rubric.autoTagConfig.reviewTag,
-      ];
-      if (computed.piiDetected) {
-        tags.push(rubric.autoTagConfig.piiTag);
+      const additionalTags: string[] = [];
+      const removeTags: string[] = [];
+
+      if (scanMode === 'full') {
+        if (computed.passed) {
+          additionalTags.push(rubric.autoTagConfig.passTag);
+          removeTags.push(rubric.autoTagConfig.reviewTag, 'rc_qa_fail');
+        } else {
+          additionalTags.push(rubric.autoTagConfig.reviewTag);
+          removeTags.push(rubric.autoTagConfig.passTag);
+        }
       }
+
+      const allTicketFindings = await this.repo.listPiiFindingsForTicket(tenant.id, input.ticketId);
+      const hasOpenFlaggedPii = allTicketFindings.some((f) => f.status === 'flagged');
+      if (hasOpenFlaggedPii) {
+        additionalTags.push(rubric.autoTagConfig.piiTag);
+      } else {
+        removeTags.push(rubric.autoTagConfig.piiTag);
+      }
+
       if (autoRedactedAttachmentIds.length > 0) {
-        tags.push(rubric.autoTagConfig.redactedTag);
+        additionalTags.push(rubric.autoTagConfig.redactedTag);
       }
 
       let internalNote: string | undefined;
@@ -344,7 +442,8 @@ export class EvaluationOrchestrator {
 
       try {
         await this.zendesk.applyTicketTagsAndNote(tenant, input.ticketId, {
-          additionalTags: tags,
+          additionalTags,
+          removeTags,
           internalNote,
         });
       } catch (writeErr) {

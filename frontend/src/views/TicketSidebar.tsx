@@ -76,6 +76,7 @@ export function TicketSidebar({
     };
 
     scheduleSync();
+    const settleTimer = window.setTimeout(scheduleSync, 140);
 
     const resizeObserver =
       typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null;
@@ -89,11 +90,14 @@ export function TicketSidebar({
       attributes: true,
       characterData: true,
     });
+    window.addEventListener('resize', scheduleSync);
 
     return () => {
       cancelAnimationFrame(rafId);
+      window.clearTimeout(settleTimer);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
+      window.removeEventListener('resize', scheduleSync);
     };
   }, [onResize, syncHeight, inZendesk]);
 

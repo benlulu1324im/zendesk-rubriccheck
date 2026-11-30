@@ -369,9 +369,15 @@ export class GeminiDecisionEngine {
     rubric: RubricInput,
     transcriptText: string,
     attachments: InMemoryAttachment[],
+    opts: { piiOnly?: boolean } = {},
   ): Promise<DecisionExecutionResult> {
-    const truncatedTranscript = transcriptText.slice(0, MAX_TRANSCRIPT_CHARS);
-    const questions = buildDecisionQuestions(rubric);
+    const piiOnly = Boolean(opts.piiOnly);
+    const effectiveTranscript =
+      piiOnly && transcriptText.trim().length === 0
+        ? 'Inspect the attached document or image strictly for exposed sensitive PII or secrets.'
+        : transcriptText;
+    const truncatedTranscript = effectiveTranscript.slice(0, MAX_TRANSCRIPT_CHARS);
+    const questions = buildDecisionQuestions(rubric, { piiOnly });
 
     if (!this.config.geminiApiKey) {
       if (this.config.nodeEnv === 'production') {

@@ -37,12 +37,80 @@ const DISTRIBUTED_LOCK_POLL_MS = 100;
 
 export class ZendeskClient {
   private readonly refreshLocks = new Map<string, Promise<string>>();
+  private readonly userProfileCache = new Map<
+    string,
+    { role: 'admin' | 'agent'; name?: string; expiresAt: number }
+  >();
 
   constructor(
     private readonly config: AppConfig,
     private readonly repo: Repository,
     private readonly fetchImpl: typeof fetch = fetch,
   ) {}
+
+  /**
+   * Resolves a Zendesk user's authoritative role ('admin' | 'agent') and display name server-side for RBAC.
+   * Works strictly within minimal OAuth scopes (`tickets:read` sideloading) and uses `/api/v2/users/{id}`
+   * when `users:read` is available, with a 5-minute TTL cache.
+   */
+  async fetchUserProfile(
+    tenant: TenantRecord,
+    userId: string,
+  ): Promise<{ role: 'admin' | 'agent'; name?: string }> {
+    if (!tenant.oauthConnected) {
+      return { role: 'admin' };
+    }
+    const idMatch = userId.match(/\/users\/(\d+)(?:\.json)?$/i);
+    const numericId = idMatch?.[1] ?? (/^\d+$/.test(userId.trim()) ? userId.trim() : null);
+    if (!numericId) {
+      return { role: 'agent' };
+    }
+
+    const cacheKey = `${tenant.id}:${numericId}`;
+    const cached = this.userProfileCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { role: cached.role, name: cached.name };
+    }
+
+    const remember = (role: 'admin' | 'agent', name?: string) => {
+      this.userProfileCache.set(cacheKey, { role, name, expiresAt: Date.now() + 5 * 60 * 1000 });
+      return { role, name };
+    };
+
+    try {
+      const sideloadRes = await this.zdFetch(
+        tenant,
+        '/api/v2/tickets.json?include=users&sort_by=updated_at&sort_order=desc&per_page=50',
+      );
+      if (sideloadRes.ok) {
+        const data = (await sideloadRes.json()) as {
+          tickets?: unknown[];
+          users?: Array<{ id: number; role?: string; name?: string }>;
+        };
+        const found = (data.users ?? []).find((u) => String(u.id) === numericId);
+        if (found) {
+          return remember(found.role === 'admin' ? 'admin' : 'agent', found.name);
+        }
+        if ((data.tickets ?? []).length === 0) {
+          return remember('admin');
+        }
+      }
+
+      // Secondary lookup if tenant has `users:read` granted and user was not in recent 50 tickets
+      const res = await this.zdFetch(tenant, `/api/v2/users/${encodeURIComponent(numericId)}.json`);
+      if (res.ok) {
+        const data = (await res.json()) as { user?: { role?: string; name?: string } };
+        return remember(data.user?.role === 'admin' ? 'admin' : 'agent', data.user?.name);
+      }
+    } catch (err) {
+      console.warn(
+        `[zendesk] Failed to resolve user profile for ${tenant.zendeskSubdomain}#${numericId}:`,
+        (err as Error).message,
+      );
+    }
+
+    return { role: 'agent' };
+  }
 
   buildAuthorizeUrl(subdomain: string, signedState: string): string {
     const clean = subdomain.trim().toLowerCase();
@@ -541,16 +609,38 @@ export class ZendeskClient {
   async applyTicketTagsAndNote(
     tenant: TenantRecord,
     ticketId: string,
-    opts: { additionalTags: string[]; internalNote?: string },
+    opts: { additionalTags?: string[]; removeTags?: string[]; internalNote?: string },
   ): Promise<void> {
+    const toAdd = Array.from(new Set((opts.additionalTags ?? []).filter(Boolean)));
+    const addSet = new Set(toAdd);
+    const toRemove = Array.from(
+      new Set((opts.removeTags ?? []).filter((t) => Boolean(t) && !addSet.has(t))),
+    );
+
+    // Remove mutually-exclusive / stale RubricCheck tags first (Zendesk DELETE /tags.json)
+    if (toRemove.length > 0) {
+      const delRes = await this.zdFetch(
+        tenant,
+        `/api/v2/tickets/${encodeURIComponent(ticketId)}/tags.json`,
+        {
+          method: 'DELETE',
+          body: JSON.stringify({ tags: toRemove }),
+        },
+      );
+      if (!delRes.ok && delRes.status !== 404) {
+        const txt = await delRes.text().catch(() => '');
+        throw new Error(`Zendesk remove tags failed (${delRes.status}): ${txt.slice(0, 300)}`);
+      }
+    }
+
     // Use Zendesk's dedicated Add Tags endpoint so existing ticket tags are preserved (PUT /tickets/{id} ignores additional_tags)
-    if (opts.additionalTags.length > 0) {
+    if (toAdd.length > 0) {
       const tagRes = await this.zdFetch(
         tenant,
         `/api/v2/tickets/${encodeURIComponent(ticketId)}/tags.json`,
         {
           method: 'PUT',
-          body: JSON.stringify({ tags: opts.additionalTags }),
+          body: JSON.stringify({ tags: toAdd }),
         },
       );
       if (!tagRes.ok) {

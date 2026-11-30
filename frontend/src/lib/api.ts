@@ -5,6 +5,7 @@ import type {
   PlanTier,
   RubricInput,
   RubricRecord,
+  ScanMode,
 } from '@rubriccheck/shared';
 
 export interface EvaluationDTO {
@@ -14,6 +15,7 @@ export interface EvaluationDTO {
   rubricId: string;
   rubricName: string;
   contentFingerprint: string;
+  scanMode?: ScanMode;
   overallScore: number;
   passed: boolean;
   hasCriticalFail: boolean;
@@ -55,6 +57,10 @@ export interface OverviewDTO {
     usageResetAt: string;
     hasPaddleCustomer: boolean;
   };
+  currentUser?: {
+    role: 'admin' | 'agent';
+    name: string;
+  };
   metrics: {
     totalEvaluated: number;
     averageScore: number;
@@ -74,6 +80,7 @@ export interface BillingConfigDTO {
   currentTier: PlanTier;
   paddleStatus: string | null;
   hasPortalAccess: boolean;
+  canManageBilling?: boolean;
   prices: {
     starter: { monthly: string; annual: string };
     growth: { monthly: string; annual: string };

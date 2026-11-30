@@ -10,6 +10,7 @@ import {
   type PlanTier,
   type RubricInput,
   type RubricRecord,
+  type ScanMode,
 } from '@rubriccheck/shared';
 
 export interface TenantRecord {
@@ -40,6 +41,7 @@ export interface EvaluationRecord {
   rubricId: string;
   rubricName: string;
   contentFingerprint: string;
+  scanMode: ScanMode;
   overallScore: number;
   passed: boolean;
   hasCriticalFail: boolean;
@@ -82,6 +84,10 @@ export interface DashboardOverview {
     monthlyTicketLimit: number;
     usageResetAt: string;
     hasPaddleCustomer: boolean;
+  };
+  currentUser?: {
+    role: 'admin' | 'agent';
+    name: string;
   };
   metrics: {
     totalEvaluated: number;
@@ -154,7 +160,7 @@ export interface Repository {
   updateRubric(tenantId: string, rubricId: string, input: RubricInput): Promise<RubricRecord | null>;
   deleteRubric(tenantId: string, rubricId: string): Promise<boolean>;
   saveEvaluation(
-    record: Omit<EvaluationRecord, 'id' | 'evaluatedAt'>,
+    record: Omit<EvaluationRecord, 'id' | 'evaluatedAt' | 'scanMode'> & { scanMode?: ScanMode },
   ): Promise<EvaluationRecord>;
   getLatestEvaluationForTicket(tenantId: string, ticketId: string): Promise<EvaluationRecord | null>;
   listEvaluations(tenantId: string, limit?: number): Promise<EvaluationRecord[]>;
@@ -257,6 +263,7 @@ export class SqliteRepository implements Repository {
         rubric_id TEXT NOT NULL,
         rubric_name TEXT NOT NULL,
         content_fingerprint TEXT NOT NULL DEFAULT '',
+        scan_mode TEXT NOT NULL DEFAULT 'full',
         overall_score INTEGER NOT NULL,
         passed INTEGER NOT NULL,
         has_critical_fail INTEGER NOT NULL DEFAULT 0,
@@ -324,6 +331,14 @@ export class SqliteRepository implements Repository {
         `ALTER TABLE tenants ADD COLUMN oauth_refresh_lock_until INTEGER NOT NULL DEFAULT 0;`,
       );
     }
+
+    const evalCols = this.db.prepare(`PRAGMA table_info(evaluations)`).all() as Array<{
+      name?: string;
+    }>;
+    const evalColNames = new Set(evalCols.map((c) => String(c.name ?? '')));
+    if (!evalColNames.has('scan_mode')) {
+      this.db.exec(`ALTER TABLE evaluations ADD COLUMN scan_mode TEXT NOT NULL DEFAULT 'full';`);
+    }
   }
 
   private mapTenant(row: Record<string, unknown>): TenantRecord {
@@ -379,6 +394,7 @@ export class SqliteRepository implements Repository {
       rubricId: String(row.rubric_id),
       rubricName: String(row.rubric_name),
       contentFingerprint: String(row.content_fingerprint ?? ''),
+      scanMode: row.scan_mode === 'pii_only' ? 'pii_only' : 'full',
       overallScore: Number(row.overall_score),
       passed: Boolean(row.passed),
       hasCriticalFail: Boolean(row.has_critical_fail),
@@ -759,17 +775,18 @@ export class SqliteRepository implements Repository {
   }
 
   async saveEvaluation(
-    record: Omit<EvaluationRecord, 'id' | 'evaluatedAt'>,
+    record: Omit<EvaluationRecord, 'id' | 'evaluatedAt' | 'scanMode'> & { scanMode?: ScanMode },
   ): Promise<EvaluationRecord> {
     const id = `evl_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const evaluatedAt = new Date().toISOString();
+    const scanMode: ScanMode = record.scanMode === 'pii_only' ? 'pii_only' : 'full';
     this.db
       .prepare(
         `INSERT INTO evaluations
-          (id, tenant_id, ticket_id, assignee_id, rubric_id, rubric_name, content_fingerprint,
+          (id, tenant_id, ticket_id, assignee_id, rubric_id, rubric_name, content_fingerprint, scan_mode,
            overall_score, passed, has_critical_fail, coaching_priority, pii_detected, pii_severity,
            criteria_results_json, pii_results_json, model_used, input_tokens, latency_ms, attachment_count, evaluated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -779,6 +796,7 @@ export class SqliteRepository implements Repository {
         record.rubricId,
         record.rubricName,
         record.contentFingerprint,
+        scanMode,
         record.overallScore,
         record.passed ? 1 : 0,
         record.hasCriticalFail ? 1 : 0,
@@ -793,7 +811,7 @@ export class SqliteRepository implements Repository {
         record.attachmentCount,
         evaluatedAt,
       );
-    return { ...record, id, evaluatedAt };
+    return { ...record, scanMode, id, evaluatedAt };
   }
 
   async getLatestEvaluationForTicket(
@@ -992,13 +1010,19 @@ export class SqliteRepository implements Repository {
     const recentEvaluations = await this.listEvaluations(tenantId, 25);
     const openPiiFindings = await this.listPiiFindings(tenantId, 'flagged', 30);
 
-    const agg = this.db
+    const aggAll = this.db
       .prepare(
         `SELECT COUNT(*) AS total,
-                COALESCE(AVG(overall_score), 0) AS avg_score,
-                COALESCE(AVG(passed), 0) AS pass_rate,
                 COALESCE(AVG(latency_ms), 0) AS avg_latency
          FROM evaluations WHERE tenant_id = ?`,
+      )
+      .get(tenantId) as Record<string, unknown>;
+
+    const aggFull = this.db
+      .prepare(
+        `SELECT COALESCE(AVG(overall_score), 0) AS avg_score,
+                COALESCE(AVG(passed), 0) AS pass_rate
+         FROM evaluations WHERE tenant_id = ? AND scan_mode != 'pii_only'`,
       )
       .get(tenantId) as Record<string, unknown>;
 
@@ -1021,12 +1045,12 @@ export class SqliteRepository implements Repository {
         hasPaddleCustomer: Boolean(tenant.paddleCustomerId),
       },
       metrics: {
-        totalEvaluated: Number(agg.total ?? 0),
-        averageScore: Math.round(Number(agg.avg_score ?? 0)),
-        passRate: Math.round(Number(agg.pass_rate ?? 0) * 100),
+        totalEvaluated: Number(aggAll.total ?? 0),
+        averageScore: Math.round(Number(aggFull.avg_score ?? 0)),
+        passRate: Math.round(Number(aggFull.pass_rate ?? 0) * 100),
         activePiiAlerts: openPiiFindings.length,
         redactedCount: Number(redactedRow.cnt ?? 0),
-        avgLatencyMs: Math.round(Number(agg.avg_latency ?? 0)),
+        avgLatencyMs: Math.round(Number(aggAll.avg_latency ?? 0)),
       },
       recentEvaluations,
       openPiiFindings,

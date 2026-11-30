@@ -347,7 +347,11 @@ export interface PiiCategoryResult {
   eligibleForAutoRedact: boolean;
 }
 
+export const ScanModeSchema = z.enum(['full', 'pii_only']);
+export type ScanMode = z.infer<typeof ScanModeSchema>;
+
 export interface ComputedEvaluation {
+  scanMode: ScanMode;
   overallScore: number; // 0..100 integer
   passed: boolean;
   hasCriticalFail: boolean;

@@ -6,6 +6,7 @@ import {
   type PlanTier,
   type RubricInput,
   type RubricRecord,
+  type ScanMode,
 } from '@rubriccheck/shared';
 import type {
   DashboardOverview,
@@ -139,6 +140,7 @@ export class FirestoreRepository implements Repository {
       rubricId: String(data.rubricId),
       rubricName: String(data.rubricName),
       contentFingerprint: String(data.contentFingerprint ?? ''),
+      scanMode: data.scanMode === 'pii_only' ? 'pii_only' : 'full',
       overallScore: Number(data.overallScore ?? 0),
       passed: Boolean(data.passed),
       hasCriticalFail: Boolean(data.hasCriticalFail),
@@ -578,10 +580,11 @@ export class FirestoreRepository implements Repository {
   }
 
   async saveEvaluation(
-    record: Omit<EvaluationRecord, 'id' | 'evaluatedAt'>,
+    record: Omit<EvaluationRecord, 'id' | 'evaluatedAt' | 'scanMode'> & { scanMode?: ScanMode },
   ): Promise<EvaluationRecord> {
     const id = `evl_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const evaluatedAt = new Date().toISOString();
+    const scanMode: ScanMode = record.scanMode === 'pii_only' ? 'pii_only' : 'full';
     const payload = {
       id,
       tenantId: record.tenantId,
@@ -590,6 +593,7 @@ export class FirestoreRepository implements Repository {
       rubricId: record.rubricId,
       rubricName: record.rubricName,
       contentFingerprint: record.contentFingerprint,
+      scanMode,
       overallScore: record.overallScore,
       passed: record.passed,
       hasCriticalFail: record.hasCriticalFail,
@@ -611,7 +615,7 @@ export class FirestoreRepository implements Repository {
     batch.set(this.ticketLatestCol(record.tenantId).doc(record.ticketId), payload);
     await batch.commit();
 
-    return { ...record, id, evaluatedAt };
+    return { ...record, scanMode, id, evaluatedAt };
   }
 
   async getLatestEvaluationForTicket(
@@ -816,11 +820,15 @@ export class FirestoreRepository implements Repository {
     ]);
 
     const allEvals = allEvalsSnap.docs.map((d) => this.mapEvaluation(d.id, tenantId, d.data()));
+    const fullEvals = allEvals.filter((e) => e.scanMode !== 'pii_only');
     const total = allEvals.length;
+    const fullCount = fullEvals.length;
     const avgScore =
-      total > 0 ? Math.round(allEvals.reduce((s, e) => s + e.overallScore, 0) / total) : 0;
+      fullCount > 0 ? Math.round(fullEvals.reduce((s, e) => s + e.overallScore, 0) / fullCount) : 0;
     const passRate =
-      total > 0 ? Math.round((allEvals.filter((e) => e.passed).length / total) * 100) : 0;
+      fullCount > 0
+        ? Math.round((fullEvals.filter((e) => e.passed).length / fullCount) * 100)
+        : 0;
     const avgLatency =
       total > 0 ? Math.round(allEvals.reduce((s, e) => s + e.latencyMs, 0) / total) : 0;
 

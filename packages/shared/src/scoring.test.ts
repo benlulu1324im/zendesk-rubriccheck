@@ -126,4 +126,36 @@ describe('computeEvaluationFromDecisions', () => {
     expect(res.passed).toBe(false);
     expect(res.coachingPriority).toBe('urgent_compliance');
   });
+
+  it('supports piiOnly attachment scan mode without generating QA conversation criteria', () => {
+    const questions = buildDecisionQuestions(DEFAULT_SAAS_RUBRIC, { piiOnly: true });
+    const keys = Object.keys(questions);
+    expect(keys.every((k) => k.startsWith('pii_'))).toBe(true);
+    expect(keys).toContain('pii_credit_card');
+    expect(keys).toContain('pii_severity');
+    expect(keys).not.toContain('qa_empathy_tone');
+    expect(keys).not.toContain('coaching_priority');
+
+    const mockPiiOnlyRes: DecisionApiResponse = {
+      answers: {
+        pii_credit_card: { type: 'noul', noul: 0.96, confidence: 0.97 },
+        pii_gov_id: { type: 'noul', noul: 0.02, confidence: 0.98 },
+        pii_ssn_national_id: { type: 'noul', noul: 0.01, confidence: 0.99 },
+        pii_api_key_secret: { type: 'noul', noul: 0.01, confidence: 0.99 },
+        pii_password_credentials: { type: 'noul', noul: 0.01, confidence: 0.99 },
+        pii_bank_iban: { type: 'noul', noul: 0.02, confidence: 0.98 },
+        pii_severity: { type: 'choice', choice: 'critical', confidence: 0.96 },
+      },
+    };
+
+    const computed = computeEvaluationFromDecisions(DEFAULT_SAAS_RUBRIC, mockPiiOnlyRes, false, {
+      piiOnly: true,
+    });
+    expect(computed.scanMode).toBe('pii_only');
+    expect(computed.criteriaResults).toHaveLength(0);
+    expect(computed.overallScore).toBe(0);
+    expect(computed.piiDetected).toBe(true);
+    expect(computed.piiSeverity).toBe('critical');
+    expect(computed.passed).toBe(false);
+  });
 });

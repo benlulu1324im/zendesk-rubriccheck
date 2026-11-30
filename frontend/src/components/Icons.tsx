@@ -3,17 +3,14 @@ import React from 'react';
 export function BrandMark({ size = 22 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 28 28" fill="none" aria-hidden="true">
-      <rect width="28" height="28" rx="6" fill="#037F52" />
       <path
-        d="M14 5.5L21 8.5V14.2C21 18.4 17.9 21.8 14 23C10.1 21.8 7 18.4 7 14.2V8.5L14 5.5Z"
-        stroke="#FFFFFF"
-        strokeWidth="1.8"
-        strokeLinejoin="round"
+        d="M14 2.5L23.5 7.2V14.3C23.5 19.7 19.4 24 14 25.6C8.6 24 4.5 19.7 4.5 14.3V7.2L14 2.5Z"
+        fill="#0F5C45"
       />
       <path
-        d="M11 14.2L13.1 16.3L17.4 11.8"
-        stroke="#99E6C8"
-        strokeWidth="2"
+        d="M9.7 14.6L12.7 17.6L18.6 11.4"
+        stroke="#FFFFFF"
+        strokeWidth="2.8"
         strokeLinecap="round"
         strokeLinejoin="round"
       />

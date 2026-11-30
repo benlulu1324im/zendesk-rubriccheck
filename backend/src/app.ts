@@ -11,7 +11,7 @@ import { z } from 'zod';
 import type { AppConfig } from './config.js';
 import type { Repository, TenantRecord } from './db/repository.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
-import { EvaluationOrchestrator } from './services/evaluationOrchestrator.js';
+import { EvaluationOrchestrator, QuotaExceededError } from './services/evaluationOrchestrator.js';
 import {
   GeminiDecisionEngine,
   type FallbackAlertDispatcher,
@@ -46,6 +46,16 @@ export interface SessionClaims extends Record<string, unknown> {
   subdomain: string;
   userId: string;
   userName: string;
+  userRole: 'admin' | 'agent';
+}
+
+function escapeCsvCell(value: string | number | null | undefined): string {
+  const raw = String(value ?? '');
+  const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\r\n]/.test(neutralized)) {
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  }
+  return neutralized;
 }
 
 export interface AppDependencies {
@@ -109,6 +119,18 @@ export function createApp(deps: AppDependencies) {
       fallbackMessage: 'Something went wrong while processing your request. Please try again.',
     });
     return c.json(res.body, res.status);
+  });
+
+  // Global HTTP security headers (iframe embedding strictly scoped to Zendesk + self)
+  app.use('*', async (c, next) => {
+    await next();
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    c.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    c.header('Content-Security-Policy', "frame-ancestors 'self' https://*.zendesk.com");
+    if (config.nodeEnv === 'production') {
+      c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
   });
 
   app.use(
@@ -190,6 +212,10 @@ export function createApp(deps: AppDependencies) {
     }
   }
 
+  function isAdmin(claims: SessionClaims): boolean {
+    return claims.userRole === 'admin';
+  }
+
   // ZAF signedUrls entrypoints (POST with RS256 signed JWT in form body `token`)
   async function handleZafSignedEntry(c: Context, view: 'sidebar' | 'dashboard') {
     const body = await c.req.parseBody();
@@ -200,12 +226,17 @@ export function createApp(deps: AppDependencies) {
     try {
       const verified = await zafAuth.verifySignedUrlJwt(token);
       const tenant = await repo.getOrCreateTenant(verified.subdomain);
+      const userProfile = await zendesk.fetchUserProfile(tenant, verified.userId);
+      const resolvedName =
+        userProfile.name ||
+        (verified.name && verified.name !== 'Zendesk Agent' ? verified.name : 'Zendesk Agent');
       const sessionToken = signHs256Jwt<SessionClaims>(
         {
           tenantId: tenant.id,
           subdomain: tenant.zendeskSubdomain,
           userId: verified.userId,
-          userName: verified.name,
+          userName: resolvedName,
+          userRole: userProfile.role,
         },
         config.sessionSecret,
         60 * 60 * 4,
@@ -248,20 +279,28 @@ export function createApp(deps: AppDependencies) {
     const body = (await c.req.json().catch(() => ({}))) as {
       subdomain?: string;
       userName?: string;
+      userRole?: 'admin' | 'agent';
     };
     const subdomain = (body.subdomain || 'acme-support').toLowerCase().replace(/[^a-z0-9-]/g, '');
     const tenant = await repo.getOrCreateTenant(subdomain);
+    const userRole: 'admin' | 'agent' = body.userRole === 'agent' ? 'agent' : 'admin';
     const token = signHs256Jwt<SessionClaims>(
       {
         tenantId: tenant.id,
         subdomain: tenant.zendeskSubdomain,
-        userId: 'dev_admin_1',
-        userName: body.userName || 'QA Lead',
+        userId: userRole === 'agent' ? 'dev_agent_1' : 'dev_admin_1',
+        userName: body.userName || (userRole === 'agent' ? 'Support Agent' : 'QA Lead'),
+        userRole,
       },
       config.sessionSecret,
       60 * 60 * 12,
     );
-    return c.json({ token, subdomain: tenant.zendeskSubdomain, planTier: tenant.planTier });
+    return c.json({
+      token,
+      subdomain: tenant.zendeskSubdomain,
+      planTier: tenant.planTier,
+      userRole,
+    });
   });
 
   // Zendesk Global OAuth 2.0 Flow
@@ -345,7 +384,13 @@ export function createApp(deps: AppDependencies) {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
     const overview = await repo.getDashboardOverview(auth.tenant.id);
-    return c.json(overview);
+    return c.json({
+      ...overview,
+      currentUser: {
+        role: auth.claims.userRole === 'admin' ? 'admin' : 'agent',
+        name: auth.claims.userName,
+      },
+    });
   });
 
   app.get('/api/dashboard/export.csv', async (c) => {
@@ -360,28 +405,39 @@ export function createApp(deps: AppDependencies) {
       'ticket_id',
       'assignee_id',
       'rubric',
+      'scan_mode',
       'score',
-      'passed',
+      'status',
       'pii_detected',
       'pii_severity',
       'coaching_priority',
-      'latency_ms',
     ].join(',');
-    const csvLines = rows.map((r) =>
-      [
-        r.evaluatedAt,
-        r.ticketId,
-        r.assigneeId,
-        `"${r.rubricName.replace(/"/g, '""')}"`,
-        r.overallScore,
-        r.passed ? 'PASS' : 'REVIEW',
-        r.piiDetected ? 'YES' : 'NO',
-        r.piiSeverity,
-        r.coachingPriority,
-        r.latencyMs,
-      ].join(','),
-    );
-    return new Response([header, ...csvLines].join('\n'), {
+    const csvLines = rows.map((r) => {
+      const isPiiOnly = r.scanMode === 'pii_only';
+      const statusLabel = isPiiOnly
+        ? r.piiDetected
+          ? 'PII_FLAGGED'
+          : 'PII_CLEAN'
+        : r.hasCriticalFail
+          ? 'CRITICAL_FAIL'
+          : r.passed
+            ? 'PASS'
+            : 'REVIEW';
+      return [
+        escapeCsvCell(r.evaluatedAt),
+        escapeCsvCell(r.ticketId),
+        escapeCsvCell(r.assigneeId),
+        escapeCsvCell(r.rubricName),
+        escapeCsvCell(isPiiOnly ? 'pii_only' : 'full'),
+        isPiiOnly ? '' : escapeCsvCell(r.overallScore),
+        escapeCsvCell(statusLabel),
+        escapeCsvCell(r.piiDetected ? 'YES' : 'NO'),
+        escapeCsvCell(r.piiSeverity),
+        escapeCsvCell(r.coachingPriority),
+      ].join(',');
+    });
+    const csvBody = `\uFEFF${[header, ...csvLines].join('\r\n')}`;
+    return new Response(csvBody, {
       status: 200,
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
@@ -390,19 +446,26 @@ export function createApp(deps: AppDependencies) {
     });
   });
 
-  // Rubrics CRUD (including Scale Multi-Brand / Group Routing gate)
+  // Rubrics CRUD (including Scale Multi-Brand / Group Routing gate & Admin RBAC)
   app.get('/api/rubrics/templates', (c) => c.json({ templates: RUBRIC_TEMPLATES }));
 
   app.get('/api/rubrics', async (c) => {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
     const rubrics = await repo.listRubrics(auth.tenant.id);
-    return c.json({ rubrics, limits: PLAN_CATALOG[auth.tenant.planTier] });
+    return c.json({
+      rubrics,
+      limits: PLAN_CATALOG[auth.tenant.planTier],
+      canManageRubrics: isAdmin(auth.claims),
+    });
   });
 
   app.post('/api/rubrics', async (c) => {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+    if (!isAdmin(auth.claims)) {
+      return c.json({ error: 'Admin permissions are required to manage rubrics.' }, 403);
+    }
     const existing = await repo.listRubrics(auth.tenant.id);
     const limits = PLAN_CATALOG[auth.tenant.planTier];
     if (existing.length >= limits.maxRubrics) {
@@ -439,6 +502,9 @@ export function createApp(deps: AppDependencies) {
   app.put('/api/rubrics/:id', async (c) => {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+    if (!isAdmin(auth.claims)) {
+      return c.json({ error: 'Admin permissions are required to manage rubrics.' }, 403);
+    }
     const parsed = RubricInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
       return c.json({ error: 'Invalid rubric payload', details: parsed.error.flatten() }, 400);
@@ -467,6 +533,9 @@ export function createApp(deps: AppDependencies) {
   app.delete('/api/rubrics/:id', async (c) => {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+    if (!isAdmin(auth.claims)) {
+      return c.json({ error: 'Admin permissions are required to manage rubrics.' }, 403);
+    }
     const ok = await repo.deleteRubric(auth.tenant.id, c.req.param('id'));
     if (!ok) return c.json({ error: 'Cannot delete the only active rubric' }, 400);
     return c.json({ deleted: true });
@@ -603,10 +672,8 @@ export function createApp(deps: AppDependencies) {
         parsed.data.assigneeId && parsed.data.assigneeId.length > 0
           ? parsed.data.assigneeId
           : 'unassigned';
-      const transcriptText =
-        parsed.data.transcriptText.trim().length > 0
-          ? parsed.data.transcriptText
-          : '[Manual attachment scan — inspect attached file for exposed sensitive data and compliance]';
+      const isPiiOnly = parsed.data.transcriptText.trim().length === 0 && attachments.length > 0;
+      const transcriptText = isPiiOnly ? '' : parsed.data.transcriptText;
 
       const outcome = await orchestrator.evaluateBundle(auth.tenant, {
         ticketId,
@@ -621,6 +688,7 @@ export function createApp(deps: AppDependencies) {
         rubricId: parsed.data.rubricId,
         writeBackToZendesk: false,
         triggerSource: 'simulate',
+        scanMode: isPiiOnly ? 'pii_only' : 'full',
       });
       return c.json(outcome);
     } catch (err) {
@@ -665,11 +733,6 @@ export function createApp(deps: AppDependencies) {
           finding.commentId,
           freshUrl,
         );
-        const defRubric = await repo.getDefaultRubric(auth.tenant.id);
-        await zendesk.applyTicketTagsAndNote(auth.tenant, finding.ticketId, {
-          additionalTags: [defRubric.autoTagConfig.redactedTag],
-          internalNote: `[RubricCheck PII Guardrail] Attachment #${finding.attachmentId} was permanently redacted by ${auth.claims.userName}.`,
-        });
       } catch (err) {
         const res = buildSanitizedErrorResponse(err, {
           requestId: generateRequestId(),
@@ -688,6 +751,28 @@ export function createApp(deps: AppDependencies) {
       'redacted',
       auth.claims.userName,
     );
+
+    // Sync Zendesk tags & audit note: remove rc_pii_exposed only when zero open PII findings remain on this ticket
+    if (isLiveZendeskAttachment) {
+      try {
+        const [defRubric, ticketFindings] = await Promise.all([
+          repo.getDefaultRubric(auth.tenant.id),
+          repo.listPiiFindingsForTicket(auth.tenant.id, finding.ticketId),
+        ]);
+        const hasRemainingOpenPii = ticketFindings.some((f) => f.status === 'flagged');
+        await zendesk.applyTicketTagsAndNote(auth.tenant, finding.ticketId, {
+          additionalTags: [defRubric.autoTagConfig.redactedTag],
+          removeTags: hasRemainingOpenPii ? [] : [defRubric.autoTagConfig.piiTag],
+          internalNote: `[RubricCheck PII Guardrail] Attachment #${finding.attachmentId} was permanently redacted by ${auth.claims.userName}.`,
+        });
+      } catch (tagErr) {
+        console.warn(
+          `[zendesk] Post-redaction tag sync failed for ${auth.tenant.zendeskSubdomain}#${finding.ticketId}:`,
+          (tagErr as Error).message,
+        );
+      }
+    }
+
     return c.json({ finding: updated });
   });
 
@@ -701,19 +786,46 @@ export function createApp(deps: AppDependencies) {
       auth.claims.userName,
     );
     if (!updated) return c.json({ error: 'PII finding not found' }, 404);
+
+    if (auth.tenant.oauthConnected && /^\d+$/.test(updated.ticketId)) {
+      try {
+        const [defRubric, ticketFindings] = await Promise.all([
+          repo.getDefaultRubric(auth.tenant.id),
+          repo.listPiiFindingsForTicket(auth.tenant.id, updated.ticketId),
+        ]);
+        const hasRemainingOpenPii = ticketFindings.some((f) => f.status === 'flagged');
+        if (!hasRemainingOpenPii && defRubric.autoTagConfig.writeTagsToZendesk) {
+          await zendesk.applyTicketTagsAndNote(auth.tenant, updated.ticketId, {
+            removeTags: [defRubric.autoTagConfig.piiTag],
+          });
+        }
+      } catch {
+        // Non-blocking tag sync
+      }
+    }
     return c.json({ finding: updated });
   });
 
-  // Billing Config & Paddle Customer Portal
+  // Billing Config & Paddle Customer Portal (Admin RBAC)
   app.get('/api/billing/config', async (c) => {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
-    return c.json(billing.getClientCheckoutConfig(auth.tenant));
+    const admin = isAdmin(auth.claims);
+    const base = billing.getClientCheckoutConfig(auth.tenant);
+    return c.json({
+      ...base,
+      canManageBilling: admin,
+      clientToken: admin ? base.clientToken : '',
+      hasPortalAccess: admin && base.hasPortalAccess,
+    });
   });
 
   app.post('/api/billing/portal', async (c) => {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+    if (!isAdmin(auth.claims)) {
+      return c.json({ error: 'Admin permissions are required to manage billing.' }, 403);
+    }
     try {
       const url = await billing.createCustomerPortalUrl(auth.tenant);
       return c.json({ url });
@@ -804,6 +916,23 @@ export function createApp(deps: AppDependencies) {
       const attId = payload.event?.attachment_id ? String(payload.event.attachment_id) : null;
       if (attId) {
         await repo.markPiiFindingRedactedByAttachment(tenant.id, ticketId, attId, 'Zendesk Native');
+        if (tenant.oauthConnected) {
+          try {
+            const [defRubric, ticketFindings] = await Promise.all([
+              repo.getDefaultRubric(tenant.id),
+              repo.listPiiFindingsForTicket(tenant.id, ticketId),
+            ]);
+            const hasRemainingOpenPii = ticketFindings.some((f) => f.status === 'flagged');
+            if (defRubric.autoTagConfig.writeTagsToZendesk) {
+              await zendesk.applyTicketTagsAndNote(tenant, ticketId, {
+                additionalTags: [defRubric.autoTagConfig.redactedTag],
+                removeTags: hasRemainingOpenPii ? [] : [defRubric.autoTagConfig.piiTag],
+              });
+            }
+          } catch {
+            // Non-blocking native redaction tag sync
+          }
+        }
       }
       return c.json({ ok: true, syncedRedaction: true });
     }
@@ -839,9 +968,26 @@ export function createApp(deps: AppDependencies) {
       return c.json({ ok: true, deduplicated: true });
     }
 
+    let quotaExceeded = false;
     const evalPromise = orchestrator
       .evaluateLiveZendeskTicket(tenant, ticketId, { triggerSource: 'webhook' })
       .catch((err) => {
+        if (err instanceof QuotaExceededError) {
+          quotaExceeded = true;
+          console.warn(
+            JSON.stringify({
+              severity: 'WARNING',
+              event: 'QUOTA_EXCEEDED_WEBHOOK_SKIPPED',
+              subdomain,
+              ticketId,
+              used: err.used,
+              limit: err.limit,
+              planTier: err.planTier,
+              timestamp: new Date().toISOString(),
+            }),
+          );
+          return null;
+        }
         console.error(`[webhook] Evaluation failed for ${subdomain}#${ticketId}:`, err);
         return null;
       })
@@ -852,12 +998,13 @@ export function createApp(deps: AppDependencies) {
       });
     inflightTicketScans.set(scanKey, evalPromise);
 
-    // Await within Zendesk's webhook SLA so Cloud Run keeps CPU active until Gemini + writeback finish
+    // Await within Zendesk's webhook SLA so Cloud Run keeps CPU active until evaluation + writeback finish
     const finished = await Promise.race([
       evalPromise.then((res) => ({
         completed: res !== null,
         cached: Boolean(res?.cached),
-        skipped: Boolean(res?.skipped),
+        skipped: Boolean(res?.skipped) || quotaExceeded,
+        ...(quotaExceeded ? { reason: 'quota_exceeded' } : {}),
       })),
       new Promise<{ completed: boolean; cached: boolean; skipped: boolean }>((resolve) =>
         setTimeout(() => resolve({ completed: false, cached: false, skipped: false }), 7_500),

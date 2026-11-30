@@ -506,6 +506,17 @@ html.zaf-sidebar-mode body {
   overflow: hidden;
 }
 
+.zaf-sidebar-host {
+  width: 100%;
+  min-height: 0;
+  height: auto;
+}
+
+.zaf-sidebar-host .dash-shell {
+  min-height: 0;
+  height: auto;
+}
+
 .sidebar-shell {
   width: 100%;
   min-height: 100vh;
@@ -539,6 +550,7 @@ html.zaf-sidebar-mode body {
   padding: 7px 14px;
   border-bottom: 1px solid var(--zd-border-subtle);
   background: var(--zd-bg-recessed);
+  flex-wrap: wrap;
 }
 
 .sb-ticket-pill {
@@ -825,6 +837,7 @@ html.zaf-sidebar-mode body {
   margin-top: 10px;
   font-size: 11.5px;
   color: var(--zd-fg-muted);
+  flex-wrap: wrap;
 }
 
 /* ==========================================================================
@@ -849,6 +862,67 @@ html.zaf-sidebar-mode body {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+}
+
+.dash-topbar.embedded {
+  min-height: 48px;
+  padding: 0 20px;
+}
+
+.dash-topbar.embedded .dash-tab {
+  padding: 13px 12px;
+}
+
+.dash-sub-chip {
+  font-size: 12px;
+  color: var(--zd-fg-muted);
+  white-space: nowrap;
+}
+
+.dash-topbar-divider {
+  width: 1px;
+  height: 14px;
+  background: var(--zd-border-default);
+  flex-shrink: 0;
+}
+
+.readonly-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border-radius: var(--zd-radius-md);
+  background: var(--zd-bg-raised);
+  border: 1px solid var(--zd-border-default);
+  color: var(--zd-fg-subtle);
+  font-size: 13px;
+}
+
+.pii-only-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--zd-border-subtle);
+}
+
+.pii-only-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--zd-radius-sm);
+  background: var(--zd-bg-recessed);
+  border: 1px solid var(--zd-border-subtle);
+  font-size: 12.5px;
+}
+
+.select option {
+  background: var(--zd-bg-raised);
+  color: var(--zd-fg-default);
 }
 
 .dash-topbar-left {
@@ -1724,7 +1798,8 @@ table.zd-table tbody tr:last-child td {
   .kpi-band,
   .field-grid,
   .pricing-grid,
-  .toggle-grid {
+  .toggle-grid,
+  .pii-only-grid {
     grid-template-columns: 1fr;
   }
   .kpi-cell {

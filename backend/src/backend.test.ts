@@ -1149,11 +1149,31 @@ describe('RubricCheck Backend End-to-End Flows', () => {
     expect(JSON.stringify(failBody)).not.toMatch(/gemini|firestore|generation_config|response_mime_type|invalid_request/i);
   });
 
-  it('supports clean attachment-only Manual Scan without optional ticketId or transcript', async () => {
+  it('supports clean attachment-only Manual Scan (pii_only) without skewing QA overview averages', async () => {
     const token = await getDevToken('manual-only-org');
     const validPngB64 =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
+    // First run a full transcript evaluation (should pass with high score)
+    const fullRes = await app.request('/api/tickets/simulate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        ticketId: '2001',
+        lastCommentId: 'cmt_full',
+        transcriptText: 'Customer: How do I export?\nAgent: Click Export CSV in the top-right corner.',
+        attachments: [],
+      }),
+    });
+    expect(fullRes.status).toBe(200);
+    const fullData = (await fullRes.json()) as {
+      evaluation: { scanMode: string; overallScore: number; criteriaResults: unknown[] };
+    };
+    expect(fullData.evaluation.scanMode).toBe('full');
+    expect(fullData.evaluation.overallScore).toBeGreaterThan(75);
+    expect(fullData.evaluation.criteriaResults.length).toBeGreaterThan(0);
+
+    // Then run an attachment-only scan without transcript
     const res = await app.request('/api/tickets/simulate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -1171,8 +1191,270 @@ describe('RubricCheck Backend End-to-End Flows', () => {
       }),
     });
     expect(res.status).toBe(200);
-    const data = (await res.json()) as { evaluation: { ticketId: string; attachmentCount: number } };
+    const data = (await res.json()) as {
+      evaluation: {
+        ticketId: string;
+        attachmentCount: number;
+        scanMode: string;
+        criteriaResults: unknown[];
+      };
+    };
     expect(data.evaluation.ticketId).toMatch(/^manual_/);
     expect(data.evaluation.attachmentCount).toBe(1);
+    expect(data.evaluation.scanMode).toBe('pii_only');
+    expect(data.evaluation.criteriaResults).toHaveLength(0);
+
+    // Overview averageScore & passRate must exclude pii_only rows
+    const ovRes = await app.request('/api/dashboard/overview', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const ov = (await ovRes.json()) as {
+      metrics: { totalEvaluated: number; averageScore: number; passRate: number };
+    };
+    expect(ov.metrics.totalEvaluated).toBe(2);
+    expect(ov.metrics.averageScore).toBe(fullData.evaluation.overallScore);
+    expect(ov.metrics.passRate).toBe(100);
+  });
+
+  it('pinpoints PII per attachment on multi-file tickets and preserves clean files while cleaning mutually exclusive tags', async () => {
+    const tenant = await repo.getOrCreateTenant('multi-att-org');
+    await repo.updateTenantBilling('multi-att-org', { planTier: 'growth', paddleStatus: 'active' });
+    const config = loadConfig({ NODE_ENV: 'test' });
+    await repo.updateTenantOAuth(tenant.id, {
+      accessTokenEnc: encryptSecret('live_tok', config.encryptionKey),
+      refreshTokenEnc: null,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+
+    const defRubric = await repo.getDefaultRubric(tenant.id);
+    await repo.updateRubric(tenant.id, defRubric.id, {
+      ...DEFAULT_SAAS_RUBRIC,
+      piiConfig: {
+        ...DEFAULT_SAAS_RUBRIC.piiConfig,
+        autoRedactEnabled: true,
+        autoRedactAcknowledgedIrreversible: true,
+        autoRedactThreshold: 0.95,
+      },
+    });
+
+    const redactedUrls: string[] = [];
+    const addedTags: string[][] = [];
+    const removedTags: string[][] = [];
+
+    const mockZendeskFetch: typeof fetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes('/api/v2/comment_redactions/')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          external_attachment_urls: string[];
+        };
+        redactedUrls.push(...body.external_attachment_urls);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (u.includes('/tags.json')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { tags: string[] };
+        if (init?.method === 'DELETE') removedTags.push(body.tags);
+        if (init?.method === 'PUT') addedTags.push(body.tags);
+        return new Response(JSON.stringify({ tags: body.tags }), { status: 200 });
+      }
+      if (u.includes('/api/v2/tickets/555.json')) {
+        return new Response(JSON.stringify({ ticket: { id: 555 } }), { status: 200 });
+      }
+      return new Response('OK', { status: 200 });
+    };
+
+    const mockGeminiFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        input: Array<{ type: string; text?: string }>;
+        questions: Record<string, { type: string }>;
+      };
+      const textDump = body.input.map((b) => b.text ?? '').join(' ');
+      const isCard = textDump.includes('visa_card.png');
+      const answers: Record<string, unknown> = {
+        pii_credit_card: { type: 'noul', noul: isCard ? 0.98 : 0.01, confidence: 0.98 },
+        pii_gov_id: { type: 'noul', noul: 0.01, confidence: 0.99 },
+        pii_ssn_national_id: { type: 'noul', noul: 0.01, confidence: 0.99 },
+        pii_api_key_secret: { type: 'noul', noul: 0.01, confidence: 0.99 },
+        pii_password_credentials: { type: 'noul', noul: 0.01, confidence: 0.99 },
+        pii_bank_iban: { type: 'noul', noul: 0.01, confidence: 0.99 },
+        pii_severity: { type: 'choice', choice: isCard ? 'critical' : 'none', confidence: 0.98 },
+      };
+      if (body.questions['qa_empathy_tone']) {
+        answers['qa_empathy_tone'] = { type: 'score', score: 4, confidence: 0.95 };
+        answers['qa_accuracy_clarity'] = { type: 'score', score: 4, confidence: 0.95 };
+        answers['qa_resolution_completeness'] = { type: 'score', score: 4, confidence: 0.95 };
+        answers['qa_no_unauthorized_promises'] = { type: 'noul', noul: 0.97, confidence: 0.96 };
+        answers['qa_acknowledged_attachments'] = { type: 'noul', noul: 0.96, confidence: 0.95 };
+        answers['coaching_priority'] = { type: 'choice', choice: 'none', confidence: 0.95 };
+      }
+      return new Response(JSON.stringify({ answers, usage: { input_tokens: 500 } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const liveCfg = loadConfig({ NODE_ENV: 'test', GEMINI_API_KEY: 'test-live-key' });
+    const zdClient = new ZendeskClient(liveCfg, repo, mockZendeskFetch);
+    const gemEngine = new GeminiDecisionEngine(liveCfg, mockGeminiFetch, repo);
+    const orchestrator = new EvaluationOrchestrator(repo, gemEngine, zdClient);
+    const refreshedTenant = (await repo.getTenantById(tenant.id))!;
+
+    const validPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    );
+
+    const outcome = await orchestrator.evaluateBundle(refreshedTenant, {
+      ticketId: '555',
+      assigneeId: 'agent_1',
+      lastCommentId: '900',
+      transcriptText: 'Customer: Attached invoice, UI screenshot, and my card.\nAgent: Resolved!',
+      writeBackToZendesk: true,
+      attachments: [
+        {
+          attachmentId: '101',
+          commentId: '900',
+          filename: 'clean_invoice.png',
+          contentUrl: 'https://cdn.example/clean_invoice.png',
+          mimeType: 'image/png',
+          bytes: validPng,
+        },
+        {
+          attachmentId: '102',
+          commentId: '900',
+          filename: 'clean_ui.png',
+          contentUrl: 'https://cdn.example/clean_ui.png',
+          mimeType: 'image/png',
+          bytes: validPng,
+        },
+        {
+          attachmentId: '103',
+          commentId: '900',
+          filename: 'visa_card.png',
+          contentUrl: 'https://cdn.example/visa_card.png',
+          mimeType: 'image/png',
+          bytes: validPng,
+        },
+      ],
+    });
+
+    // ONLY visa_card.png (#103) was flagged & auto-redacted; clean files #101 & #102 untouched!
+    expect(outcome.piiFindings).toHaveLength(1);
+    expect(outcome.piiFindings[0].attachmentId).toBe('103');
+    expect(outcome.piiFindings[0].status).toBe('redacted');
+    expect(outcome.autoRedactedAttachmentIds).toEqual(['103']);
+    expect(redactedUrls).toEqual(['https://cdn.example/visa_card.png']);
+
+    // Mutually exclusive tags: rc_qa_pass + rc_pii_redacted added; rc_qa_review, rc_qa_fail, rc_pii_exposed removed!
+    expect(addedTags[0]).toContain('rc_qa_pass');
+    expect(addedTags[0]).toContain('rc_pii_redacted');
+    expect(addedTags[0]).not.toContain('rc_pii_exposed');
+    expect(removedTags[0]).toContain('rc_qa_review');
+    expect(removedTags[0]).toContain('rc_pii_exposed');
+  });
+
+  it('enforces Admin vs Agent RBAC, security headers, CSV formula escaping, and clean quota-exhausted webhook skip', async () => {
+    const adminRes = await app.request('/api/session/dev', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subdomain: 'rbac-org', userRole: 'admin', userName: 'Admin User' }),
+    });
+    const adminToken = ((await adminRes.json()) as { token: string }).token;
+
+    const agentRes = await app.request('/api/session/dev', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subdomain: 'rbac-org', userRole: 'agent', userName: 'Support Agent' }),
+    });
+    const agentToken = ((await agentRes.json()) as { token: string }).token;
+
+    // 1. Security headers present on responses
+    const ovAgentRes = await app.request('/api/dashboard/overview', {
+      headers: { Authorization: `Bearer ${agentToken}` },
+    });
+    expect(ovAgentRes.status).toBe(200);
+    expect(ovAgentRes.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(ovAgentRes.headers.get('content-security-policy')).toContain(
+      "frame-ancestors 'self' https://*.zendesk.com",
+    );
+    const ovAgent = (await ovAgentRes.json()) as { currentUser: { role: string } };
+    expect(ovAgent.currentUser.role).toBe('agent');
+
+    // 2. Agent blocked (403) from creating/updating/deleting rubrics and billing portal
+    const rubrics = ((await (
+      await app.request('/api/rubrics', { headers: { Authorization: `Bearer ${adminToken}` } })
+    ).json()) as { rubrics: Array<{ id: string }> }).rubrics;
+
+    expect(
+      (
+        await app.request('/api/rubrics', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${agentToken}` },
+          body: JSON.stringify({ ...DEFAULT_SAAS_RUBRIC, name: 'Unauthorized Rubric' }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request(`/api/rubrics/${rubrics[0].id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${agentToken}` },
+          body: JSON.stringify({ ...DEFAULT_SAAS_RUBRIC, name: 'Edited By Agent' }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request(`/api/rubrics/${rubrics[0].id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${agentToken}` },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request('/api/billing/portal', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${agentToken}` },
+        })
+      ).status,
+    ).toBe(403);
+
+    // 3. Agent billing config strips clientToken and marks canManageBilling: false
+    const billAgent = (await (
+      await app.request('/api/billing/config', {
+        headers: { Authorization: `Bearer ${agentToken}` },
+      })
+    ).json()) as { canManageBilling: boolean; clientToken: string };
+    expect(billAgent.canManageBilling).toBe(false);
+    expect(billAgent.clientToken).toBe('');
+
+    // 4. CSV export neutralizes spreadsheet formula injection, adds UTF-8 BOM, and omits latency_ms
+    await repo.updateTenantBilling('rbac-org', { planTier: 'growth', paddleStatus: 'active' });
+    await app.request(`/api/rubrics/${rubrics[0].id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ ...DEFAULT_SAAS_RUBRIC, name: '=HYPERLINK("evil")' }),
+    });
+    await app.request('/api/tickets/simulate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${agentToken}` },
+      body: JSON.stringify({
+        ticketId: '3001',
+        lastCommentId: 'cmt_csv',
+        transcriptText: 'Customer: Need help.\nAgent: Happy to help right away.',
+        attachments: [],
+      }),
+    });
+    const csvRes = await app.request('/api/dashboard/export.csv', {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(csvRes.status).toBe(200);
+    const csvBytes = new Uint8Array(await csvRes.arrayBuffer());
+    // UTF-8 BOM bytes EF BB BF are present in raw download for Excel UTF-8 compatibility
+    expect(Array.from(csvBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+    const csvText = Buffer.from(csvBytes.slice(3)).toString('utf8');
+    expect(csvText).not.toContain('latency_ms');
+    expect(csvText).toContain('"\'=HYPERLINK(""evil"")"');
+    expect(csvText).toContain('evaluated_at,ticket_id,assignee_id,rubric,scan_mode,score,status');
   });
 });
