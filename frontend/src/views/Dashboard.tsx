@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   PII_CATEGORY_META,
   PLAN_CATALOG,
@@ -9,10 +9,12 @@ import {
   type RubricRecord,
 } from '@rubriccheck/shared';
 import type { ApiClient, BillingConfigDTO, OverviewDTO } from '../lib/api';
+import { formatRelativeTime } from '../lib/time';
 import type { ColorScheme } from '../lib/zaf';
 import {
   BrandMark,
   CheckIcon,
+  ChevronIcon,
   DownloadIcon,
   ExternalIcon,
   LockIcon,
@@ -41,6 +43,24 @@ function parseCsvList(value: string): string[] {
     .filter(Boolean);
 }
 
+function serializeRubricState(
+  draft: RubricInput | null,
+  brandIds: string,
+  groupIds: string,
+  excludeTags: string,
+): string {
+  if (!draft) return '';
+  return JSON.stringify({
+    name: draft.name,
+    passScoreThreshold: draft.passScoreThreshold,
+    criteria: draft.criteria,
+    piiConfig: draft.piiConfig,
+    brandIds: parseCsvList(brandIds),
+    groupIds: parseCsvList(groupIds),
+    excludeTags: parseCsvList(excludeTags),
+  });
+}
+
 export function Dashboard({
   api,
   activeTab,
@@ -63,18 +83,19 @@ export function Dashboard({
   // Rubric editor state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<RubricInput | null>(null);
+  const [savedSnapshot, setSavedSnapshot] = useState('');
   const [brandIdsInput, setBrandIdsInput] = useState('');
   const [groupIdsInput, setGroupIdsInput] = useState('');
   const [excludeTagsInput, setExcludeTagsInput] = useState('');
+  const [expandedCritId, setExpandedCritId] = useState<string | null>(null);
   const [savingRubric, setSavingRubric] = useState(false);
   const [showAutoRedactConfirm, setShowAutoRedactConfirm] = useState(false);
   const [ackIrreversibleChecked, setAckIrreversibleChecked] = useState(false);
 
   // Billing state
   const [annualBilling, setAnnualBilling] = useState(true);
-  const [zdSubdomainInput, setZdSubdomainInput] = useState('');
 
-  // Multimodal Tester state
+  // Manual Scan state
   const [simTicketId, setSimTicketId] = useState('10499');
   const [simAssigneeId, setSimAssigneeId] = useState('agent_42');
   const [simTranscript, setSimTranscript] = useState(
@@ -91,8 +112,7 @@ export function Dashboard({
   const [simRunning, setSimRunning] = useState(false);
 
   function loadDraftFromRubric(r: RubricInput, id: string | null) {
-    setEditingId(id);
-    setDraft({
+    const normalized: RubricInput = {
       name: r.name,
       description: r.description,
       isDefault: r.isDefault,
@@ -103,10 +123,17 @@ export function Dashboard({
       criteria: r.criteria,
       piiConfig: r.piiConfig,
       autoTagConfig: r.autoTagConfig,
-    });
-    setBrandIdsInput((r.brandIds ?? []).join(', '));
-    setGroupIdsInput((r.groupIds ?? []).join(', '));
-    setExcludeTagsInput((r.excludeTags ?? []).join(', '));
+    };
+    const bStr = (r.brandIds ?? []).join(', ');
+    const gStr = (r.groupIds ?? []).join(', ');
+    const eStr = (r.excludeTags ?? []).join(', ');
+    setEditingId(id);
+    setDraft(normalized);
+    setBrandIdsInput(bStr);
+    setGroupIdsInput(gStr);
+    setExcludeTagsInput(eStr);
+    setSavedSnapshot(id ? serializeRubricState(normalized, bStr, gStr, eStr) : '');
+    setExpandedCritId(null);
     setShowAutoRedactConfirm(false);
   }
 
@@ -124,7 +151,6 @@ export function Dashboard({
       setRubrics(rubRes.rubrics);
       setTemplates(tplRes.templates);
       setBilling(billRes);
-      setZdSubdomainInput((prev) => prev || ov.tenant.zendeskSubdomain);
       if (rubRes.rubrics.length > 0 && !draft) {
         loadDraftFromRubric(rubRes.rubrics[0], rubRes.rubrics[0].id);
       }
@@ -139,13 +165,35 @@ export function Dashboard({
     void refreshAll();
   }, []);
 
+  const currentPlanDef = overview ? PLAN_CATALOG[overview.tenant.planTier] : PLAN_CATALOG.free;
+  const quotaPct = overview
+    ? Math.min(
+        100,
+        Math.round(
+          (overview.tenant.monthlyTicketCount / Math.max(1, overview.tenant.monthlyTicketLimit)) *
+            100,
+        ),
+      )
+    : 0;
+
+  const totalWeight = useMemo(
+    () => (draft ? draft.criteria.reduce((sum, c) => sum + (Number(c.weight) || 0), 0) : 0),
+    [draft],
+  );
+
+  const isRubricDirty = useMemo(() => {
+    if (!draft) return false;
+    if (!editingId) return true;
+    return serializeRubricState(draft, brandIdsInput, groupIdsInput, excludeTagsInput) !== savedSnapshot;
+  }, [draft, editingId, brandIdsInput, groupIdsInput, excludeTagsInput, savedSnapshot]);
+
   async function handleRedactFromQueue(findingId: string) {
     setBusyQueueId(findingId);
     setError(null);
     try {
       const res = await api.redactFinding(findingId);
       setConfirmQueueId(null);
-      onNotify(`Attachment #${res.finding.attachmentId} redacted on #${res.finding.ticketId}`);
+      onNotify(`Attachment #${res.finding.attachmentId} redacted`);
       await refreshAll();
     } catch (err) {
       setError((err as Error).message);
@@ -155,6 +203,11 @@ export function Dashboard({
   }
 
   async function handleExportCsv() {
+    if (!currentPlanDef.csvExport) {
+      onTabChange('billing');
+      onNotify('CSV export is available on Growth and Scale plans');
+      return;
+    }
     try {
       const csv = await api.downloadCsv();
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -251,7 +304,7 @@ export function Dashboard({
       await refreshAll();
       if (res.evaluation) {
         onNotify(
-          `Scanned #${simTicketId}: ${res.evaluation.overallScore}/100 · PII ${res.evaluation.piiDetected ? res.evaluation.piiSeverity : 'clean'}`,
+          `Scanned #${simTicketId}: ${res.evaluation.overallScore}/100 · ${res.evaluation.piiDetected ? 'PII flagged' : 'Clean'}`,
         );
       }
       onInspectTicket(simTicketId);
@@ -266,15 +319,15 @@ export function Dashboard({
     if (!billing) return;
     const priceId = annualBilling ? billing.prices[tier].annual : billing.prices[tier].monthly;
     if (!billing.clientToken) {
-      onNotify('Paddle client token is not configured.');
+      onNotify('Billing checkout is not configured yet.');
       return;
     }
     if (!window.Paddle) {
-      onNotify('Paddle.js failed to load.');
+      onNotify('Billing checkout failed to load.');
       return;
     }
-    if (billing.environment === 'sandbox' && window.Paddle.Environment) {
-      window.Paddle.Environment.set('sandbox');
+    if (billing.environment !== 'production' && window.Paddle.Environment) {
+      window.Paddle.Environment.set(billing.environment);
     }
     window.Paddle.Initialize({ token: billing.clientToken });
     window.Paddle.Checkout.open({
@@ -309,8 +362,8 @@ export function Dashboard({
         ? {
             id,
             kind: 'score',
-            label: 'New rubric criterion',
-            instructions: 'Rate the agent response quality on this dimension.',
+            label: 'New criterion',
+            instructions: 'Rate response quality on this dimension.',
             weight: 15,
             levels: ['Poor', 'Below standard', 'Acceptable', 'Strong', 'Exceptional'],
           }
@@ -326,18 +379,8 @@ export function Dashboard({
             criticalFail: false,
           };
     setDraft({ ...draft, criteria: [...draft.criteria, next] });
+    setExpandedCritId(id);
   }
-
-  const currentPlanDef = overview ? PLAN_CATALOG[overview.tenant.planTier] : PLAN_CATALOG.free;
-  const quotaPct = overview
-    ? Math.min(
-        100,
-        Math.round(
-          (overview.tenant.monthlyTicketCount / Math.max(1, overview.tenant.monthlyTicketLimit)) *
-            100,
-        ),
-      )
-    : 0;
 
   return (
     <div className="dash-shell">
@@ -358,8 +401,8 @@ export function Dashboard({
               [
                 ['overview', 'Overview'],
                 ['rubrics', 'Rubrics'],
-                ['tester', 'PII Tester'],
-                ['billing', 'Billing & Connection'],
+                ['tester', 'Manual Scan'],
+                ['billing', 'Billing'],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -412,7 +455,7 @@ export function Dashboard({
         {loading && !overview ? (
           <div className="surface">
             <div className="surface-body" aria-busy="true">
-              <div className="skeleton" style={{ height: 22, width: 220, marginBottom: 14 }} />
+              <div className="skeleton" style={{ height: 22, width: 200, marginBottom: 14 }} />
               <div className="skeleton" style={{ height: 76, width: '100%', marginBottom: 14 }} />
               <div className="skeleton" style={{ height: 140, width: '100%' }} />
             </div>
@@ -424,28 +467,26 @@ export function Dashboard({
               {activeTab === 'overview' && (
                 <>
                   <div className="page-head">
-                    <div>
-                      <h1 className="page-title">Quality &amp; PII overview</h1>
-                      <p className="page-subtitle">
-                        Automated rubric scores and attachment PII posture across your workspace.
-                      </p>
-                    </div>
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => void handleExportCsv()}
-                      >
+                    <h1 className="page-title">Overview</h1>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => void handleExportCsv()}
+                    >
+                      {currentPlanDef.csvExport ? (
                         <DownloadIcon size={13} />
-                        Export CSV {!currentPlanDef.csvExport && '(Growth+)'}
-                      </button>
-                    </div>
+                      ) : (
+                        <LockIcon size={12} />
+                      )}
+                      <span>Export CSV</span>
+                      {!currentPlanDef.csvExport && <span className="badge badge-tier">Growth</span>}
+                    </button>
                   </div>
 
                   {/* 4-column KPI Band */}
                   <section className="kpi-band" aria-label="Workspace metrics">
                     <div className="kpi-cell">
-                      <div className="kpi-label">Average QA score</div>
+                      <div className="kpi-label">Average score</div>
                       <div className="kpi-value num">
                         {overview.metrics.averageScore}
                         <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--zd-fg-muted)' }}>
@@ -454,15 +495,14 @@ export function Dashboard({
                       </div>
                       <div className="kpi-sub num">
                         {overview.metrics.totalEvaluated} ticket
-                        {overview.metrics.totalEvaluated === 1 ? '' : 's'} ·{' '}
-                        {overview.metrics.avgLatencyMs}ms avg
+                        {overview.metrics.totalEvaluated === 1 ? '' : 's'} evaluated
                       </div>
                     </div>
 
                     <div className="kpi-cell">
                       <div className="kpi-label">Pass rate</div>
                       <div className="kpi-value num">{overview.metrics.passRate}%</div>
-                      <div className="kpi-sub">Weighted rubric threshold</div>
+                      <div className="kpi-sub">Weighted threshold</div>
                     </div>
 
                     <div className="kpi-cell">
@@ -478,28 +518,25 @@ export function Dashboard({
                       >
                         {overview.metrics.activePiiAlerts}
                       </div>
-                      <div className="kpi-sub num">
-                        {overview.metrics.redactedCount} redacted via Zendesk API
-                      </div>
+                      <div className="kpi-sub num">{overview.metrics.redactedCount} redacted</div>
                     </div>
 
                     <div className="kpi-cell">
-                      <div className="kpi-label">
-                        Monthly quota ({currentPlanDef.name})
-                      </div>
+                      <div className="kpi-label">Monthly quota · {currentPlanDef.name}</div>
                       <div className="kpi-value num">
                         {overview.tenant.monthlyTicketCount.toLocaleString()}
                         <span style={{ fontSize: 14, fontWeight: 500, color: 'var(--zd-fg-muted)' }}>
                           /{overview.tenant.monthlyTicketLimit.toLocaleString()}
                         </span>
                       </div>
-                      <div className="sb-meter" style={{ marginTop: 8 }}>
+                      <div className="sb-meter" style={{ marginTop: 9 }}>
                         <div
                           className="sb-meter-fill"
                           style={{
                             width: `${quotaPct}%`,
+                            minWidth: overview.tenant.monthlyTicketCount > 0 ? 6 : 0,
                             background:
-                              quotaPct >= 90 ? 'var(--zd-danger-bg)' : 'var(--zd-primary-bg)',
+                              quotaPct >= 90 ? 'var(--zd-danger-bg)' : 'var(--zd-meter-primary)',
                           }}
                         />
                       </div>
@@ -516,10 +553,10 @@ export function Dashboard({
                           </span>
                           <div>
                             <div style={{ fontWeight: 600, fontSize: 13.5 }}>
-                              No exposed PII attachments awaiting review
+                              No open PII alerts
                             </div>
                             <div style={{ fontSize: 12.5, color: 'var(--zd-fg-subtle)' }}>
-                              Screenshots and PDFs are scanned in RAM automatically upon upload.
+                              Attachments are scanned in memory automatically.
                             </div>
                           </div>
                         </div>
@@ -528,22 +565,22 @@ export function Dashboard({
                           className="btn btn-secondary btn-sm"
                           onClick={() => onTabChange('tester')}
                         >
-                          Open PII Tester
+                          Manual scan
                         </button>
                       </div>
                     ) : (
                       <>
                         <div className="surface-head">
                           <h2 className="surface-title" style={{ color: 'var(--zd-danger-fg)' }}>
-                            <ShieldAlertIcon size={16} />
-                            Open PII exposure queue ({overview.openPiiFindings.length})
+                            <ShieldAlertIcon size={15} />
+                            Open PII queue ({overview.openPiiFindings.length})
                           </h2>
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
                             onClick={() => onTabChange('tester')}
                           >
-                            Test PII scan
+                            Manual scan
                           </button>
                         </div>
                         <div className="table-wrap">
@@ -551,8 +588,8 @@ export function Dashboard({
                             <thead>
                               <tr>
                                 <th>Ticket</th>
-                                <th>Attachment ID</th>
-                                <th>Detected categories</th>
+                                <th>Attachment</th>
+                                <th>Category</th>
                                 <th>Confidence</th>
                                 <th>Action</th>
                               </tr>
@@ -575,7 +612,7 @@ export function Dashboard({
                                   <td>
                                     <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                                       {f.piiCategories.map((c) => (
-                                        <span key={c} className="pill pill-danger">
+                                        <span key={c} className="badge badge-danger">
                                           {PII_CATEGORY_META[c]?.label ?? c}
                                         </span>
                                       ))}
@@ -593,7 +630,7 @@ export function Dashboard({
                                           disabled={busyQueueId === f.id}
                                           onClick={() => void handleRedactFromQueue(f.id)}
                                         >
-                                          {busyQueueId === f.id ? 'Redacting…' : 'Confirm delete'}
+                                          {busyQueueId === f.id ? 'Redacting…' : 'Confirm redact'}
                                         </button>
                                         <button
                                           type="button"
@@ -606,10 +643,10 @@ export function Dashboard({
                                     ) : (
                                       <button
                                         type="button"
-                                        className="btn btn-danger btn-xs"
+                                        className="btn btn-danger-subtle btn-xs"
                                         onClick={() => setConfirmQueueId(f.id)}
                                       >
-                                        Redact permanently
+                                        Redact
                                       </button>
                                     )}
                                   </td>
@@ -622,26 +659,26 @@ export function Dashboard({
                     )}
                   </section>
 
-                  {/* Recent Evaluations Table (strictly Data-Minimized) */}
+                  {/* Recent Evaluations Table */}
                   <section className="surface">
                     <div className="surface-head">
                       <h2 className="surface-title">Recent evaluations</h2>
                       <span style={{ fontSize: 12, color: 'var(--zd-fg-muted)' }}>
-                        Zero ticket content stored — IDs and scores only
+                        IDs and scores only
                       </span>
                     </div>
 
                     {overview.recentEvaluations.length === 0 ? (
                       <div className="surface-body" style={{ color: 'var(--zd-fg-subtle)' }}>
-                        No evaluated tickets yet. Run a scan in{' '}
+                        No evaluations yet. Run a scan in{' '}
                         <button
                           type="button"
                           className="btn-link"
                           onClick={() => onTabChange('tester')}
                         >
-                          PII Tester
+                          Manual Scan
                         </button>{' '}
-                        or open any Zendesk ticket to evaluate live.
+                        or open a Zendesk ticket.
                       </div>
                     ) : (
                       <div className="table-wrap">
@@ -650,11 +687,11 @@ export function Dashboard({
                             <tr>
                               <th>Ticket</th>
                               <th>Rubric</th>
-                              <th>Assignee ID</th>
+                              <th>Assignee</th>
                               <th>Score</th>
                               <th>Status</th>
                               <th>PII</th>
-                              <th>Latency</th>
+                              <th>Evaluated</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -670,7 +707,10 @@ export function Dashboard({
                                   </button>
                                 </td>
                                 <td style={{ minWidth: 185 }}>{ev.rubricName}</td>
-                                <td className="mono" style={{ fontSize: 12.5, color: 'var(--zd-fg-subtle)' }}>
+                                <td
+                                  className="mono"
+                                  style={{ fontSize: 12.5, color: 'var(--zd-fg-subtle)' }}
+                                >
                                   {ev.assigneeId}
                                 </td>
                                 <td className="num" style={{ fontWeight: 700 }}>
@@ -678,32 +718,30 @@ export function Dashboard({
                                 </td>
                                 <td>
                                   <span
-                                    className={`pill ${
+                                    className={`badge ${
                                       ev.hasCriticalFail
-                                        ? 'pill-danger'
+                                        ? 'badge-danger'
                                         : ev.passed
-                                          ? 'pill-pass'
-                                          : 'pill-warn'
+                                          ? 'badge-pass'
+                                          : 'badge-warn'
                                     }`}
                                   >
                                     {ev.hasCriticalFail
                                       ? 'Critical fail'
                                       : ev.passed
                                         ? 'Pass'
-                                        : 'Needs Coaching'}
+                                        : 'Needs coaching'}
                                   </span>
                                 </td>
                                 <td>
                                   {ev.piiDetected ? (
-                                    <span className="pill pill-danger">
-                                      Flagged ({ev.piiSeverity})
-                                    </span>
+                                    <span className="badge badge-danger">Flagged</span>
                                   ) : (
-                                    <span className="pill pill-neutral">Clean</span>
+                                    <span className="badge badge-neutral">Clean</span>
                                   )}
                                 </td>
                                 <td className="num" style={{ color: 'var(--zd-fg-subtle)' }}>
-                                  {ev.latencyMs}ms
+                                  {formatRelativeTime(ev.evaluatedAt)}
                                 </td>
                               </tr>
                             ))}
@@ -719,13 +757,7 @@ export function Dashboard({
               {activeTab === 'rubrics' && draft && (
                 <>
                   <div className="page-head">
-                    <div>
-                      <h1 className="page-title">Rubrics &amp; routing policies</h1>
-                      <p className="page-subtitle">
-                        Configure weighted QA criteria, ticket exclusions, brand routing, and PII
-                        guardrails.
-                      </p>
-                    </div>
+                    <h1 className="page-title">Rubrics</h1>
                     <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                       <select
                         className="select"
@@ -747,18 +779,19 @@ export function Dashboard({
                       <button
                         type="button"
                         className="btn btn-primary"
-                        disabled={savingRubric}
+                        disabled={savingRubric || !isRubricDirty}
                         onClick={() => void handleSaveRubric()}
                       >
-                        {savingRubric ? 'Saving…' : 'Save changes'}
+                        {savingRubric ? 'Saving…' : isRubricDirty ? 'Save changes' : 'Saved'}
                       </button>
                     </div>
                   </div>
 
                   <section className="surface">
+                    {/* Templates Strip */}
                     <div className="surface-head">
-                      <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--zd-fg-subtle)' }}>
-                        Start from template
+                      <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--zd-fg-subtle)' }}>
+                        Templates
                       </span>
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                         {templates.map((tpl) => (
@@ -768,7 +801,7 @@ export function Dashboard({
                             className="btn btn-secondary btn-xs"
                             onClick={() => {
                               loadDraftFromRubric({ ...tpl, isDefault: false }, null);
-                              onNotify(`Loaded "${tpl.name}" — click Save changes to create`);
+                              onNotify(`Loaded ${tpl.name.split(' ')[0]} template`);
                             }}
                           >
                             <PlusIcon size={12} />
@@ -780,7 +813,9 @@ export function Dashboard({
 
                     {/* Section 1: General */}
                     <div className="surface-section">
-                      <h2 className="section-heading">General settings</h2>
+                      <h2 className="section-heading" style={{ marginBottom: 12 }}>
+                        General
+                      </h2>
                       <div className="field-grid">
                         <div className="field">
                           <label htmlFor="rubric-name">Rubric name</label>
@@ -808,84 +843,7 @@ export function Dashboard({
                       </div>
                     </div>
 
-                    {/* Section 2: Routing & Exclusions */}
-                    <div className="surface-section">
-                      <h2 className="section-heading">Routing &amp; webhook exclusions</h2>
-                      <p className="section-desc">
-                        Control which tickets are automatically evaluated and assign dedicated
-                        rubrics to specific Zendesk Brands or Groups.
-                      </p>
-
-                      <div className="field" style={{ marginBottom: 16, maxWidth: 520 }}>
-                        <label htmlFor="rubric-exclude-tags">Exclude tags</label>
-                        <input
-                          id="rubric-exclude-tags"
-                          className="input mono"
-                          placeholder="internal_qa_skip, auto_closed, spam"
-                          value={excludeTagsInput}
-                          onChange={(e) => setExcludeTagsInput(e.target.value)}
-                        />
-                        <span className="field-hint">
-                          Comma-separated Zendesk tags. Automatic webhooks skip matching tickets
-                          (0 quota used).
-                        </span>
-                      </div>
-
-                      <div className="scale-gate">
-                        <div className="scale-gate-head">
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            <strong style={{ fontSize: 13.5 }}>
-                              Multi-Brand &amp; Group Routing
-                            </strong>
-                            <span className="pill pill-scale">
-                              {!currentPlanDef.multiBrand && <LockIcon size={11} />}
-                              Scale
-                            </span>
-                          </div>
-                          {!currentPlanDef.multiBrand && (
-                            <button
-                              type="button"
-                              className="btn-link"
-                              style={{ fontSize: 12.5 }}
-                              onClick={() => onTabChange('billing')}
-                            >
-                              Upgrade to Scale
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="field-grid">
-                          <div className="field">
-                            <label htmlFor="rubric-brand-ids">Zendesk Brand IDs</label>
-                            <input
-                              id="rubric-brand-ids"
-                              className="input mono"
-                              disabled={!currentPlanDef.multiBrand}
-                              placeholder="360001234567, 360009876543"
-                              value={brandIdsInput}
-                              onChange={(e) => setBrandIdsInput(e.target.value)}
-                            />
-                          </div>
-                          <div className="field">
-                            <label htmlFor="rubric-group-ids">Zendesk Group IDs</label>
-                            <input
-                              id="rubric-group-ids"
-                              className="input mono"
-                              disabled={!currentPlanDef.multiBrand}
-                              placeholder="440012345678, 440098765432"
-                              value={groupIdsInput}
-                              onChange={(e) => setGroupIdsInput(e.target.value)}
-                            />
-                          </div>
-                        </div>
-                        <div className="field-hint" style={{ marginTop: 8 }}>
-                          Priority order: Brand + Group match, then Brand match, then Group match,
-                          then Default rubric.
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Section 3: QA Criteria */}
+                    {/* Section 2: Collapsible QA Criteria Accordion */}
                     <div className="surface-section">
                       <div
                         style={{
@@ -893,27 +851,35 @@ export function Dashboard({
                           alignItems: 'center',
                           justifyContent: 'space-between',
                           gap: 10,
-                          marginBottom: 12,
+                          marginBottom: 14,
                           flexWrap: 'wrap',
                         }}
                       >
                         <div>
-                          <h2 className="section-heading">
-                            QA scoring criteria ({draft.criteria.length} /{' '}
-                            {currentPlanDef.maxCriteriaPerRubric})
-                          </h2>
-                          <p className="section-desc" style={{ marginBottom: 0 }}>
-                            Scored simultaneously in one calibrated Gemini Decisions pass.
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <h2 className="section-heading">
+                              Criteria ({draft.criteria.length}/{currentPlanDef.maxCriteriaPerRubric})
+                            </h2>
+                            <span
+                              className={`badge num ${
+                                totalWeight === 100 ? 'badge-pass' : 'badge-warn'
+                              }`}
+                            >
+                              Total: {totalWeight}%
+                            </span>
+                          </div>
+                          <p className="section-desc">
+                            Scored in a single automated evaluation pass.
                           </p>
                         </div>
-                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
                             onClick={() => addCriterion('score')}
                           >
                             <PlusIcon size={13} />
-                            Add 0–4 scale
+                            0–4 scale
                           </button>
                           <button
                             type="button"
@@ -921,111 +887,173 @@ export function Dashboard({
                             onClick={() => addCriterion('noul')}
                           >
                             <PlusIcon size={13} />
-                            Add Yes/No check
+                            Yes/No
                           </button>
                         </div>
                       </div>
 
-                      <div className="crit-list">
-                        {draft.criteria.map((c, idx) => (
-                          <div key={c.id} className="crit-item">
-                            <div className="field-grid" style={{ marginBottom: 10 }}>
-                              <div className="field">
-                                <label>
-                                  Label ({c.kind === 'score' ? '0–4 Scale' : 'Yes/No Compliance'})
-                                </label>
-                                <input
-                                  className="input"
-                                  value={c.label}
-                                  onChange={(e) => {
-                                    const next = [...draft.criteria];
-                                    next[idx] = { ...c, label: e.target.value };
-                                    setDraft({ ...draft, criteria: next });
-                                  }}
-                                />
-                              </div>
-                              <div className="field">
-                                <label>Weight (%)</label>
-                                <div style={{ display: 'flex', gap: 8 }}>
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    max={100}
-                                    className="input mono"
-                                    value={c.weight}
-                                    onChange={(e) => {
-                                      const next = [...draft.criteria];
-                                      next[idx] = { ...c, weight: Number(e.target.value) };
-                                      setDraft({ ...draft, criteria: next });
-                                    }}
-                                  />
-                                  {draft.criteria.length > 1 && (
-                                    <button
-                                      type="button"
-                                      className="btn btn-ghost btn-sm"
-                                      aria-label={`Remove ${c.label}`}
-                                      onClick={() =>
-                                        setDraft({
-                                          ...draft,
-                                          criteria: draft.criteria.filter((_, i) => i !== idx),
-                                        })
-                                      }
+                      <div className="crit-accordion">
+                        {draft.criteria.map((c, idx) => {
+                          const isOpen = expandedCritId === c.id;
+                          return (
+                            <div key={c.id} className="crit-row">
+                              <button
+                                type="button"
+                                className="crit-row-trigger"
+                                aria-expanded={isOpen}
+                                onClick={() => setExpandedCritId(isOpen ? null : c.id)}
+                              >
+                                <span className="crit-row-left">
+                                  <span className="crit-row-name">{c.label || 'Untitled criterion'}</span>
+                                  <span className="badge badge-neutral">
+                                    {c.kind === 'score' ? '0–4' : 'Yes/No'}
+                                  </span>
+                                  {c.kind === 'noul' && c.criticalFail && (
+                                    <span className="badge badge-danger">Critical</span>
+                                  )}
+                                </span>
+                                <span className="crit-row-right">
+                                  <span className="crit-row-weight num">{c.weight}%</span>
+                                  <ChevronIcon size={14} rotated={isOpen} />
+                                </span>
+                              </button>
+
+                              {isOpen && (
+                                <div className="crit-row-body">
+                                  <div className="field-grid" style={{ marginBottom: 12 }}>
+                                    <div className="field">
+                                      <label>Label</label>
+                                      <input
+                                        className="input"
+                                        value={c.label}
+                                        onChange={(e) => {
+                                          const next = [...draft.criteria];
+                                          next[idx] = { ...c, label: e.target.value };
+                                          setDraft({ ...draft, criteria: next });
+                                        }}
+                                      />
+                                    </div>
+                                    <div className="field">
+                                      <label>Weight (%)</label>
+                                      <div style={{ display: 'flex', gap: 8 }}>
+                                        <input
+                                          type="number"
+                                          min={1}
+                                          max={100}
+                                          className="input mono"
+                                          value={c.weight}
+                                          onChange={(e) => {
+                                            const next = [...draft.criteria];
+                                            next[idx] = { ...c, weight: Number(e.target.value) };
+                                            setDraft({ ...draft, criteria: next });
+                                          }}
+                                        />
+                                        {draft.criteria.length > 1 && (
+                                          <button
+                                            type="button"
+                                            className="btn btn-ghost btn-sm"
+                                            aria-label={`Remove ${c.label}`}
+                                            onClick={() => {
+                                              setDraft({
+                                                ...draft,
+                                                criteria: draft.criteria.filter((_, i) => i !== idx),
+                                              });
+                                              setExpandedCritId(null);
+                                            }}
+                                          >
+                                            <TrashIcon size={14} />
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="field">
+                                    <label>Evaluation instruction</label>
+                                    <textarea
+                                      className="textarea"
+                                      value={c.instructions}
+                                      onChange={(e) => {
+                                        const next = [...draft.criteria];
+                                        next[idx] = { ...c, instructions: e.target.value };
+                                        setDraft({ ...draft, criteria: next });
+                                      }}
+                                    />
+                                  </div>
+
+                                  {c.kind === 'noul' && (
+                                    <label
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 10,
+                                        marginTop: 12,
+                                        fontSize: 13,
+                                        fontWeight: 500,
+                                        cursor: 'pointer',
+                                      }}
                                     >
-                                      <TrashIcon size={14} />
-                                    </button>
+                                      <span className="switch">
+                                        <input
+                                          type="checkbox"
+                                          checked={Boolean(c.criticalFail)}
+                                          onChange={(e) => {
+                                            const next = [...draft.criteria];
+                                            next[idx] = { ...c, criticalFail: e.target.checked };
+                                            setDraft({ ...draft, criteria: next });
+                                          }}
+                                        />
+                                        <span className="switch-track">
+                                          <span className="switch-thumb" />
+                                        </span>
+                                      </span>
+                                      <span>Critical fail (overrides overall pass)</span>
+                                    </label>
                                   )}
                                 </div>
-                              </div>
+                              )}
                             </div>
-                            <div className="field">
-                              <label>Evaluation instruction</label>
-                              <textarea
-                                className="textarea"
-                                value={c.instructions}
-                                onChange={(e) => {
-                                  const next = [...draft.criteria];
-                                  next[idx] = { ...c, instructions: e.target.value };
-                                  setDraft({ ...draft, criteria: next });
-                                }}
-                              />
-                            </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
 
-                    {/* Section 4: Multimodal PII Guardrail */}
+                    {/* Section 3: PII Guardrail (Clean Toggle Switches) */}
                     <div className="surface-section">
-                      <h2 className="section-heading">Screenshot &amp; PDF PII guardrail</h2>
-                      <p className="section-desc">
-                        Attachments are inspected in transient RAM and immediately discarded.
+                      <h2 className="section-heading">PII guardrail</h2>
+                      <p className="section-desc" style={{ marginBottom: 14 }}>
+                        Attachments are inspected in ephemeral memory and never stored.
                       </p>
 
-                      <div className="cat-grid" style={{ marginBottom: 18 }}>
+                      <div className="toggle-grid">
                         {(Object.keys(PII_CATEGORY_META) as PiiCategory[]).map((cat) => {
                           const isChecked = Boolean(draft.piiConfig.categories[cat]);
                           return (
-                            <label
-                              key={cat}
-                              className={`cat-check ${isChecked ? 'checked' : ''}`}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isChecked}
-                                onChange={(e) =>
-                                  setDraft({
-                                    ...draft,
-                                    piiConfig: {
-                                      ...draft.piiConfig,
-                                      categories: {
-                                        ...draft.piiConfig.categories,
-                                        [cat]: e.target.checked,
+                            <label key={cat} className="toggle-item">
+                              <span className="toggle-item-label">
+                                {PII_CATEGORY_META[cat].label}
+                              </span>
+                              <span className="switch">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={(e) =>
+                                    setDraft({
+                                      ...draft,
+                                      piiConfig: {
+                                        ...draft.piiConfig,
+                                        categories: {
+                                          ...draft.piiConfig.categories,
+                                          [cat]: e.target.checked,
+                                        },
                                       },
-                                    },
-                                  })
-                                }
-                              />
-                              <span>{PII_CATEGORY_META[cat].label}</span>
+                                    })
+                                  }
+                                />
+                                <span className="switch-track">
+                                  <span className="switch-thumb" />
+                                </span>
+                              </span>
                             </label>
                           );
                         })}
@@ -1035,43 +1063,50 @@ export function Dashboard({
                         <div>
                           <label
                             style={{
-                              display: 'flex',
+                              display: 'inline-flex',
                               alignItems: 'center',
-                              gap: 8,
+                              gap: 10,
                               fontSize: 13.5,
                               fontWeight: 600,
                               cursor: currentPlanDef.autoRedact ? 'pointer' : 'not-allowed',
                             }}
                           >
-                            <input
-                              type="checkbox"
-                              disabled={!currentPlanDef.autoRedact}
-                              checked={draft.piiConfig.autoRedactEnabled}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setAckIrreversibleChecked(false);
-                                  setShowAutoRedactConfirm(true);
-                                } else {
-                                  setShowAutoRedactConfirm(false);
-                                  setDraft({
-                                    ...draft,
-                                    piiConfig: {
-                                      ...draft.piiConfig,
-                                      autoRedactEnabled: false,
-                                      autoRedactAcknowledgedIrreversible: false,
-                                    },
-                                  });
-                                }
-                              }}
-                            />
+                            <span className="switch">
+                              <input
+                                type="checkbox"
+                                disabled={!currentPlanDef.autoRedact}
+                                checked={draft.piiConfig.autoRedactEnabled}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setAckIrreversibleChecked(false);
+                                    setShowAutoRedactConfirm(true);
+                                  } else {
+                                    setShowAutoRedactConfirm(false);
+                                    setDraft({
+                                      ...draft,
+                                      piiConfig: {
+                                        ...draft.piiConfig,
+                                        autoRedactEnabled: false,
+                                        autoRedactAcknowledgedIrreversible: false,
+                                      },
+                                    });
+                                  }
+                                }}
+                              />
+                              <span className="switch-track">
+                                <span className="switch-thumb" />
+                              </span>
+                            </span>
                             <span>Auto-redact PII attachments</span>
                             {!currentPlanDef.autoRedact && (
-                              <span className="pill pill-neutral">Growth+</span>
+                              <span className="badge badge-tier">
+                                <LockIcon size={10} />
+                                Growth
+                              </span>
                             )}
                           </label>
-                          <p className="field-hint" style={{ margin: '5px 0 0' }}>
-                            Off by default (opt-in only). Triggers strictly when both probability
-                            and confidence are &ge;0.95.
+                          <p className="field-hint" style={{ margin: '6px 0 0' }}>
+                            Off by default. Requires &ge;95% probability and confidence.
                           </p>
 
                           {showAutoRedactConfirm && (
@@ -1092,11 +1127,11 @@ export function Dashboard({
                                 }}
                               >
                                 <ShieldAlertIcon size={15} />
-                                Irreversible Zendesk attachment deletion
+                                Permanent attachment deletion
                               </div>
                               <p style={{ margin: '0 0 10px', fontSize: 12.5 }}>
-                                Auto-Redact permanently removes matching attachments via Zendesk
-                                Comment Redaction whenever probability &ge;{' '}
+                                Auto-Redact permanently removes matching attachments whenever
+                                probability &ge;{' '}
                                 <span className="mono">
                                   {Math.max(0.95, draft.piiConfig.autoRedactThreshold).toFixed(2)}
                                 </span>{' '}
@@ -1119,8 +1154,8 @@ export function Dashboard({
                                   checked={ackIrreversibleChecked}
                                   onChange={(e) => setAckIrreversibleChecked(e.target.checked)}
                                 />
-                                I confirm as a Zendesk admin that automated deletion is permanent
-                                and irreversible.
+                                I confirm as an admin that automated deletion is permanent and
+                                irreversible.
                               </label>
                               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                                 <button
@@ -1141,7 +1176,7 @@ export function Dashboard({
                                       },
                                     });
                                     setShowAutoRedactConfirm(false);
-                                    onNotify('Auto-Redact armed (>=0.95). Save changes to apply.');
+                                    onNotify('Auto-Redact enabled. Click Save changes to apply.');
                                   }}
                                 >
                                   Enable Auto-Redact
@@ -1151,17 +1186,15 @@ export function Dashboard({
                                   className="btn btn-secondary btn-sm"
                                   onClick={() => setShowAutoRedactConfirm(false)}
                                 >
-                                  Keep manual 1-click
+                                  Cancel
                                 </button>
                               </div>
                             </div>
                           )}
 
                           {draft.piiConfig.autoRedactEnabled && (
-                            <div className="field" style={{ marginTop: 12, maxWidth: 240 }}>
-                              <label htmlFor="auto-redact-threshold">
-                                Probability floor (0.95–0.99)
-                              </label>
+                            <div className="field" style={{ marginTop: 12, maxWidth: 220 }}>
+                              <label htmlFor="auto-redact-threshold">Threshold (0.95–0.99)</label>
                               <input
                                 id="auto-redact-threshold"
                                 type="number"
@@ -1188,7 +1221,7 @@ export function Dashboard({
                         </div>
 
                         <div className="field">
-                          <label htmlFor="img-res">Attachment scan resolution</label>
+                          <label htmlFor="img-res">Scan resolution</label>
                           <select
                             id="img-res"
                             className="select"
@@ -1204,56 +1237,112 @@ export function Dashboard({
                               })
                             }
                           >
-                            <option value="medium">Medium (lower token usage)</option>
-                            <option value="high">High (recommended for cards &amp; IDs)</option>
+                            <option value="medium">Standard</option>
+                            <option value="high">High (recommended)</option>
                             <option value="ultra_high">Ultra high (dense PDFs)</option>
                           </select>
                         </div>
                       </div>
                     </div>
 
-                    {/* Footer Actions */}
-                    <div
-                      className="surface-body"
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: 10,
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        disabled={savingRubric}
-                        onClick={() => void handleSaveRubric()}
-                      >
-                        {savingRubric ? 'Saving…' : 'Save changes'}
-                      </button>
-                      {editingId && rubrics.length > 1 && (
+                    {/* Section 4: Routing & Exclusions */}
+                    <div className="surface-section">
+                      <h2 className="section-heading" style={{ marginBottom: 14 }}>
+                        Routing &amp; exclusions
+                      </h2>
+
+                      <div className="field" style={{ marginBottom: 16, maxWidth: 480 }}>
+                        <label htmlFor="rubric-exclude-tags">Exclude tags</label>
+                        <input
+                          id="rubric-exclude-tags"
+                          className="input mono"
+                          placeholder="internal_qa_skip, auto_closed, spam"
+                          value={excludeTagsInput}
+                          onChange={(e) => setExcludeTagsInput(e.target.value)}
+                        />
+                        <span className="field-hint">
+                          Comma-separated tags skipped automatically (0 quota).
+                        </span>
+                      </div>
+
+                      <div className="scale-gate">
+                        <div className="scale-gate-head">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <strong style={{ fontSize: 13.5 }}>Multi-Brand &amp; Group Routing</strong>
+                            <span className="badge badge-tier">
+                              {!currentPlanDef.multiBrand && <LockIcon size={10} />}
+                              Scale
+                            </span>
+                          </div>
+                          {!currentPlanDef.multiBrand && (
+                            <button
+                              type="button"
+                              className="btn-link"
+                              style={{ fontSize: 12.5 }}
+                              onClick={() => onTabChange('billing')}
+                            >
+                              Upgrade
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="field-grid">
+                          <div className="field">
+                            <label htmlFor="rubric-brand-ids">Brand IDs</label>
+                            <input
+                              id="rubric-brand-ids"
+                              className="input mono"
+                              disabled={!currentPlanDef.multiBrand}
+                              placeholder="360001234567, 360009876543"
+                              value={brandIdsInput}
+                              onChange={(e) => setBrandIdsInput(e.target.value)}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="rubric-group-ids">Group IDs</label>
+                            <input
+                              id="rubric-group-ids"
+                              className="input mono"
+                              disabled={!currentPlanDef.multiBrand}
+                              placeholder="440012345678, 440098765432"
+                              value={groupIdsInput}
+                              onChange={(e) => setGroupIdsInput(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                        <div className="field-hint" style={{ marginTop: 8 }}>
+                          Priority: Brand + Group, Brand, Group, then Default.
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Delete Rubric Only (no duplicate Save button) */}
+                    {editingId && rubrics.length > 1 && (
+                      <div className="calm-row">
+                        <span style={{ fontSize: 12.5, color: 'var(--zd-fg-muted)' }}>
+                          Remove this rubric permanently
+                        </span>
                         <button
                           type="button"
-                          className="btn btn-ghost"
+                          className="btn btn-danger-subtle btn-xs"
                           onClick={() => void handleDeleteRubric(editingId)}
                         >
                           Delete rubric
                         </button>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </section>
                 </>
               )}
 
-              {/* ===================== TAB 3: PII TESTER ===================== */}
+              {/* ===================== TAB 3: MANUAL SCAN ===================== */}
               {activeTab === 'tester' && (
                 <>
                   <div className="page-head">
                     <div>
-                      <h1 className="page-title">Multimodal QA &amp; PII tester</h1>
+                      <h1 className="page-title">Manual scan</h1>
                       <p className="page-subtitle">
-                        Test your active rubric on sample tickets or real screenshots and PDFs in
-                        transient RAM.
+                        Evaluate a transcript or attachment on demand in ephemeral memory.
                       </p>
                     </div>
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -1271,7 +1360,7 @@ export function Dashboard({
                           });
                         }}
                       >
-                        Card PII preset
+                        Payment card
                       </button>
                       <button
                         type="button"
@@ -1279,7 +1368,7 @@ export function Dashboard({
                         onClick={() => {
                           setSimTicketId('10502');
                           setSimTranscript(
-                            `Customer: Here is our terminal screenshot showing ${['sk', 'live', '51Nx9aTestKey12345'].join('_')} failing on webhook call.\nAgent: I see the issue — please rotate that live API key right away, and update your header to Bearer.`,
+                            `Customer: Here is our terminal screenshot showing ${['sk', 'live', '51Nx9aTestKey12345'].join('_')} failing on webhook call.\nAgent: I see the issue. Please rotate that live API key right away and update your header to Bearer.`,
                           );
                           setSimFile({
                             filename: 'terminal_api_key_leak.pdf',
@@ -1287,7 +1376,7 @@ export function Dashboard({
                           });
                         }}
                       >
-                        API key PDF preset
+                        API key PDF
                       </button>
                       <button
                         type="button"
@@ -1295,12 +1384,12 @@ export function Dashboard({
                         onClick={() => {
                           setSimTicketId('10503');
                           setSimTranscript(
-                            'Customer: Where can I export our team QA scores to CSV?\nAgent: Great question! Open RubricCheck QA from your Zendesk nav bar and click Export CSV on the Overview tab. Let me know if you want a walkthrough.',
+                            'Customer: Where can I export our team QA scores to CSV?\nAgent: Open RubricCheck QA from your Zendesk navigation bar and click Export CSV on the Overview tab.',
                           );
                           setSimFile(null);
                         }}
                       >
-                        Clean ticket preset
+                        Clean ticket
                       </button>
                     </div>
                   </div>
@@ -1329,7 +1418,7 @@ export function Dashboard({
                       </div>
 
                       <div className="field" style={{ marginBottom: 14 }}>
-                        <label htmlFor="sim-transcript">Conversation transcript</label>
+                        <label htmlFor="sim-transcript">Transcript</label>
                         <textarea
                           id="sim-transcript"
                           className="textarea"
@@ -1340,41 +1429,35 @@ export function Dashboard({
                       </div>
 
                       <div className="field" style={{ marginBottom: 18 }}>
-                        <label htmlFor="sim-file">
-                          Test screenshot or PDF (PNG, JPG, WebP, PDF — processed in RAM only)
-                        </label>
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 10,
-                            flexWrap: 'wrap',
-                          }}
-                        >
-                          <label htmlFor="sim-file" className="btn btn-secondary btn-sm">
-                            Upload image or PDF
-                            <input
-                              id="sim-file"
-                              type="file"
-                              className="sr-only"
-                              accept="image/png,image/jpeg,image/webp,application/pdf"
-                              onChange={handleFileUpload}
-                            />
-                          </label>
-                          {simFile ? (
-                            <>
-                              <span className="pill pill-neutral mono">{simFile.filename}</span>
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-xs"
-                                onClick={() => setSimFile(null)}
-                              >
-                                Remove
-                              </button>
-                            </>
-                          ) : (
-                            <span className="field-hint">No file attached</span>
-                          )}
+                        <label htmlFor="sim-file">Manual attachment scan</label>
+                        <div className="upload-zone">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                            <label htmlFor="sim-file" className="btn btn-secondary btn-sm">
+                              Attach image or PDF
+                              <input
+                                id="sim-file"
+                                type="file"
+                                className="sr-only"
+                                accept="image/png,image/jpeg,image/webp,application/pdf"
+                                onChange={handleFileUpload}
+                              />
+                            </label>
+                            {simFile ? (
+                              <>
+                                <span className="badge badge-neutral mono">{simFile.filename}</span>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-xs"
+                                  onClick={() => setSimFile(null)}
+                                >
+                                  Remove
+                                </button>
+                              </>
+                            ) : (
+                              <span className="field-hint">PNG, JPG, WebP, or PDF</span>
+                            )}
+                          </div>
+                          <span className="field-hint">Processed in memory only</span>
                         </div>
                       </div>
 
@@ -1384,135 +1467,67 @@ export function Dashboard({
                         disabled={simRunning}
                         onClick={() => void handleRunSimulation()}
                       >
-                        {simRunning ? 'Evaluating…' : 'Run multimodal scan'}
+                        {simRunning ? 'Scanning…' : 'Run scan'}
                       </button>
                     </div>
                   </section>
                 </>
               )}
 
-              {/* ===================== TAB 4: BILLING & CONNECTION ===================== */}
+              {/* ===================== TAB 4: BILLING ===================== */}
               {activeTab === 'billing' && billing && (
                 <>
                   <div className="page-head">
-                    <div>
-                      <h1 className="page-title">Billing &amp; Zendesk connection</h1>
-                      <p className="page-subtitle">
-                        Manage Zendesk OAuth 2.0 credentials, event webhooks, and flat-rate ticket
-                        quotas.
-                      </p>
-                    </div>
+                    <h1 className="page-title">Billing</h1>
                   </div>
 
-                  {/* Zendesk OAuth & Webhook Connection */}
+                  {/* Clean Single-Row Zendesk Workspace Connection */}
                   <section className="surface">
-                    <div className="surface-head">
-                      <h2 className="surface-title">Zendesk OAuth 2.0 &amp; webhooks</h2>
-                      <span
-                        className={`pill ${
-                          overview.tenant.oauthConnected ? 'pill-pass' : 'pill-warn'
-                        }`}
-                      >
-                        {overview.tenant.oauthConnected ? 'Connected' : 'Not connected'}
-                      </span>
-                    </div>
-                    <div className="surface-body">
-                      <div className="conn-grid">
-                        <div>
-                          <p
-                            style={{
-                              margin: '0 0 14px',
-                              fontSize: 13.5,
-                              color: 'var(--zd-fg-subtle)',
-                            }}
+                    <div className="workspace-conn-row">
+                      <div className="workspace-conn-meta">
+                        <div className="workspace-conn-top">
+                          <strong style={{ fontSize: 14 }}>
+                            {overview.tenant.zendeskSubdomain}.zendesk.com
+                          </strong>
+                          <span
+                            className={`badge ${
+                              overview.tenant.oauthConnected ? 'badge-pass' : 'badge-warn'
+                            }`}
                           >
-                            Authenticated with Zendesk OAuth 2.0 short-lived tokens and automatic
-                            rotating refresh tokens. No permanent API keys are requested.
-                          </p>
-                          <div
-                            style={{
-                              display: 'flex',
-                              gap: 8,
-                              alignItems: 'center',
-                              flexWrap: 'wrap',
-                            }}
-                          >
-                            <input
-                              className="input mono"
-                              style={{ maxWidth: 220 }}
-                              aria-label="Zendesk subdomain"
-                              placeholder="your-company"
-                              value={zdSubdomainInput}
-                              onChange={(e) => setZdSubdomainInput(e.target.value)}
-                            />
-                            <span className="mono" style={{ color: 'var(--zd-fg-muted)', fontSize: 13 }}>
-                              .zendesk.com
-                            </span>
-                            <a
-                              className="btn btn-primary"
-                              href={`/oauth/zendesk/start?subdomain=${encodeURIComponent(zdSubdomainInput)}`}
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              {overview.tenant.oauthConnected ? 'Reconnect OAuth' : 'Connect OAuth'}
-                              <ExternalIcon size={12} />
-                            </a>
-                          </div>
+                            {overview.tenant.oauthConnected ? 'Connected' : 'Not connected'}
+                          </span>
                         </div>
-
-                        <div className="conn-meta-list">
-                          <div className="conn-meta-row">
-                            <span style={{ color: 'var(--zd-fg-subtle)' }}>OAuth status</span>
-                            <span
-                              style={{
-                                fontWeight: 600,
-                                color: overview.tenant.oauthConnected
-                                  ? 'var(--zd-success-fg)'
-                                  : 'var(--zd-warning-fg)',
-                              }}
-                            >
-                              {overview.tenant.oauthConnected ? 'Authorized (30m auto-refresh)' : 'Pending'}
-                            </span>
-                          </div>
-                          <div className="conn-meta-row">
-                            <span style={{ color: 'var(--zd-fg-subtle)' }}>Event webhook</span>
-                            <span
-                              style={{
-                                fontWeight: 600,
-                                color: overview.tenant.webhookActive
-                                  ? 'var(--zd-success-fg)'
-                                  : 'var(--zd-fg-muted)',
-                              }}
-                            >
-                              {overview.tenant.webhookActive ? 'Active (HMAC signed)' : 'Not provisioned'}
-                            </span>
-                          </div>
-                          <div className="conn-meta-row">
-                            <span style={{ color: 'var(--zd-fg-subtle)' }}>Scopes</span>
-                            <span className="mono" style={{ fontSize: 11.5 }}>
-                              tickets, webhooks
-                            </span>
-                          </div>
-                        </div>
+                        <span style={{ fontSize: 12.5, color: 'var(--zd-fg-subtle)' }}>
+                          Zendesk OAuth 2.0 ·{' '}
+                          {overview.tenant.webhookActive
+                            ? 'Automatic solve webhooks active'
+                            : 'Authorize to activate automatic ticket evaluation'}
+                        </span>
                       </div>
+
+                      <a
+                        className={`btn ${
+                          overview.tenant.oauthConnected ? 'btn-secondary btn-sm' : 'btn-primary btn-sm'
+                        }`}
+                        href={`/oauth/zendesk/start?subdomain=${encodeURIComponent(
+                          overview.tenant.zendeskSubdomain,
+                        )}`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {overview.tenant.oauthConnected ? 'Reconnect' : 'Connect Zendesk'}
+                        <ExternalIcon size={12} />
+                      </a>
                     </div>
                   </section>
 
-                  {/* Flat-Rate Pricing Plans */}
+                  {/* Flat-Rate Plans */}
                   <section className="surface">
                     <div className="surface-head">
                       <div>
-                        <h2 className="surface-title">
-                          Flat-rate plans (unlimited agents)
-                          {billing.environment === 'sandbox' && (
-                            <span className="pill pill-warn" style={{ fontWeight: 600 }}>
-                              Paddle Sandbox
-                            </span>
-                          )}
-                        </h2>
+                        <h2 className="surface-title">Plans</h2>
                         <div style={{ fontSize: 12.5, color: 'var(--zd-fg-subtle)', marginTop: 2 }}>
-                          Billed securely via Paddle (Merchant of Record · VAT &amp; global taxes
-                          included).
+                          Unlimited agents · Billed via Paddle (Merchant of Record)
                         </div>
                       </div>
 
@@ -1553,6 +1568,7 @@ export function Dashboard({
                           const p = billing.plans[tier];
                           const isCurrent = billing.currentTier === tier;
                           const displayPrice = annualBilling ? p.annualMonthlyUsd : p.monthlyUsd;
+                          const annualTotal = p.annualMonthlyUsd * 12;
 
                           return (
                             <div
@@ -1569,9 +1585,9 @@ export function Dashboard({
                               >
                                 <strong style={{ fontSize: 15 }}>{p.name}</strong>
                                 {isCurrent ? (
-                                  <span className="pill pill-pass">Current</span>
+                                  <span className="badge badge-pass">Current</span>
                                 ) : tier === 'growth' ? (
-                                  <span className="pill pill-scale">Popular</span>
+                                  <span className="badge badge-tier">Recommended</span>
                                 ) : null}
                               </div>
 
@@ -1587,8 +1603,12 @@ export function Dashboard({
                                   /mo
                                 </span>
                               </div>
-                              <div style={{ fontSize: 12.5, color: 'var(--zd-fg-subtle)' }}>
-                                {p.tagline}
+                              <div className="plan-billing-note num">
+                                {tier === 'free'
+                                  ? 'Free forever'
+                                  : annualBilling
+                                    ? `Billed annually ($${annualTotal.toLocaleString()}/yr)`
+                                    : 'Billed monthly'}
                               </div>
 
                               <ul className="plan-features">
@@ -1603,7 +1623,7 @@ export function Dashboard({
                                 </li>
                                 <li>
                                   <CheckIcon size={14} />
-                                  <span>Unlimited Zendesk agents</span>
+                                  <span>Unlimited agents</span>
                                 </li>
                                 <li>
                                   <CheckIcon size={14} />
@@ -1624,7 +1644,7 @@ export function Dashboard({
                                 {p.csvExport && (
                                   <li>
                                     <CheckIcon size={14} />
-                                    <span>QA &amp; compliance CSV export</span>
+                                    <span>CSV export</span>
                                   </li>
                                 )}
                                 {p.multiBrand && (
@@ -1661,13 +1681,11 @@ export function Dashboard({
                   <div className="privacy-footnote">
                     <LockIcon size={14} />
                     <span>
-                      <strong>Zero ticket content storage:</strong> Conversations and attachments
-                      are scanned in RAM via Google Gemini Paid Tier (zero training) and never
-                      persisted in Firestore. Support:{' '}
+                      Zero ticket content stored. Conversations and attachments are evaluated in
+                      ephemeral memory and never used for AI training. Support:{' '}
                       <a className="btn-link" href="mailto:support@luflow.dev">
                         support@luflow.dev
                       </a>
-                      .
                     </span>
                   </div>
                 </>

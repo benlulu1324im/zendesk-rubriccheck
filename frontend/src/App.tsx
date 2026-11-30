@@ -25,7 +25,11 @@ function parseBootParams(): {
   const viewParam = query.get('view') === 'sidebar' ? 'sidebar' : 'dashboard';
   const rawTab = query.get('tab');
   const tab: DashTab =
-    rawTab === 'rubrics' || rawTab === 'tester' || rawTab === 'billing' ? rawTab : 'overview';
+    rawTab === 'rubrics' || rawTab === 'billing'
+      ? rawTab
+      : rawTab === 'manual' || rawTab === 'tester'
+        ? 'tester'
+        : 'overview';
   const sessionToken = hash.get('session') || '';
   const ticketId = query.get('ticket_id') || '10482';
   const subdomain =
