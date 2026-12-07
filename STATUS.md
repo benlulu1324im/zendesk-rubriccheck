@@ -1,18 +1,18 @@
 # RubricCheck QA (Lu Flow) — Status
-- **Last Updated:** 2026-12-07 23:15
-- **Current Phase:** Stage 3 Part B Complete — Production Live & Marketplace Package Ready (Stopped before Submit/Publish)
+- **Last Updated:** 2026-12-07 23:42
+- **Current Phase:** Stage 3 Complete — Zendesk Marketplace Wizard Ready on Step 5 (Stopped before Submit)
 - **Health:** GREEN
-- **Guardrails Check:** NEVER clicked Submit/Publish in Zendesk Marketplace | `0` touches to `../luflow-pay`, `../luflow-site`, Paddle products/prices, Framer, SheetProof, Stem Rescue | `0` secrets in git/logs/STATUS/chat (both Live secrets stored strictly in GCP Secret Manager) | `0` live payments made | `ALERT_EMAIL=muziclulu@gmail.com` (`support@luflow.dev` public) | Auto-Redact OFF (`>=0.95`) | Zero Ticket Content Storage | `0` internal stack/model leaks
+- **Guardrails Check:** NEVER clicked Submit/Publish in Zendesk Marketplace | `0` touches to `../luflow-pay`, `../luflow-site`, Paddle, Framer, SheetProof, Stem Rescue | `0` secrets in git/logs/STATUS/chat | Browser actions strictly in `muziclulu` Chrome profile | Auto-Redact OFF (`>=0.95`) | Zero Ticket Content Storage | `0` internal stack/model leaks
 - **Completed:**
-  - **Step 1 — GCP Secret Manager:** Created & IAM-bound `rubriccheck-paddle-webhook-secret` (from `ntfset_01m992203mq0dvc7nab671mswj`) and minimal-scope `rubriccheck-paddle-api-key` (`RubricCheck QA Cloud Run Live`: `Customer portal sessions:Write`, `Customers:Read`, `Subscriptions:Read`); untouched existing secrets/keys
-  - **Step 2 — Production Billing, Canonical URLs & Cloud Run (`rubriccheck-qa-00023-t9x`):** Wired `PADDLE_ENV=production`, `CHECKOUT_URL=https://pay.luflow.dev/checkout/rubriccheck`, 3 Live Product IDs, 6 Live Price IDs, Live Client Token, and 2 Secret Manager mounts; updated all links/manifests to canonical `https://luflow.dev/rubriccheck/*` (no `.html`, all HTTP 200); cleaned legacy Sandbox IDs on `d3v-luflow` Firestore (`planTier: free`, `3/100`); `26/26` Vitest + `build` + `typecheck` green; `0` ERROR/5xx logs; opened Live Growth Annual checkout (`$1,548/yr`, `d3v-luflow`, `buy.paddle.com`) and closed immediately without paying
-  - **Step 3 — Production `zaf-app/` Package:** Updated `manifest.json` (`signedUrls: true`, live Cloud Run URLs, canonical Terms URL) & `translations/en.json` (`short_description` 72 chars `<=80`), replaced `screenshot-{0,1,2}.png` with crisp `1024x768` 100% English captures, passed `67/67` ZAF Marketplace spec checks, built POSIX `/` ZIP (`marketplace-submission/rubriccheck-qa-1.0.0.zip`, `205 KB`)
-  - **Step 4 — `marketplace-submission/` Pack:** Created 6 clean English screenshots (`0` Hebrew, `0` PII, `0` leaks), verified icons (`320x320`, `128x128`, SVG), `listing-copy.md` (1:1 copy-paste ready), and `final-submission-checklist.md` (exact last portal clicks including public `ZENDESK_APP_ID` sync reminder)
-- **In Progress:** Stopped cleanly before Zendesk Marketplace Submit/Publish
-- **Blockers / Waiting on User:** User final review & manual upload/submit of `marketplace-submission/rubriccheck-qa-1.0.0.zip` in Zendesk Partner Portal (+ sync public `ZENDESK_APP_ID` on Cloud Run once assigned)
+  - **Zendesk Live ZAT Validator (0 errors, 0 warnings):** Enriched `zaf-app/translations/en.json` with full Company Overview, Key Capabilities, Plans, and Mandatory Data Disclosure & Privacy; eliminated ZAT false-positive trigger words; rebuilt `rubriccheck-qa-1.0.0.zip` (`212 KB`, `67/67` checks) and passed live portal validation cleanly
+  - **Zendesk Partner Portal Steps 1–5 Filled (`muziclulu` Chrome open on Step 5):** Public listing, ZIP + Reviewer Notes, Categories (`WEM` + `Security, Risk and Compliance`), Privacy URL, `Free` + `Additional fees` (`Pricing URL`), Global OAuth `RubricCheck QA` (`zdg-rubriccheck-qa`, ID `3202`), all compliance answers + checkboxes set; `Submit` enabled & NOT clicked
+  - **Cloud Run Production `v25` (`rubriccheck-qa-00024-22b`):** Deployed comma-separated multi-`ZENDESK_APP_ID` RS256 verification (currently `1320392`, ready for `<NEW_ID>,1320392` post-Submit) + all 3 mandatory `X-Zendesk-Marketplace-*` API headers (`Name: RubricCheck QA`, `Org-Id: 8639`, `App-Id: 1320392`); `27/27` Vitest + `build` + `typecheck` green; `/health` 200 OK & `0` ERROR logs
+  - **Production Billing & Canonical Sites Verified:** `PADDLE_ENV=production`, `https://pay.luflow.dev/checkout/rubriccheck`, GCP Secret Manager mounts, canonical `https://luflow.dev/rubriccheck/*` URLs (HTTP 200), clean `d3v-luflow` Firestore
+- **In Progress:** None — stopped cleanly on Step 5 waiting for user's manual click on `Submit`
+- **Blockers / Waiting on User:** User to review open Partner Portal tab (`https://apps.zendesk.com/apps/new` Step 5), click `Submit`, and share the newly assigned public `app_id` so we update `ZENDESK_APP_ID=<NEW_ID>,1320392` on Cloud Run (local `git push` blocked by Windows schannel cert chain — committed locally)
 - **Live Links & Artifacts:**
-  - Cloud Run Production: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00023-t9x`, `paddleEnv: production`)
+  - Cloud Run Production: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00024-22b`, `paddleEnv: production`)
+  - Zendesk Partner Portal: `https://apps.zendesk.com/apps/new` (Org ID `8639`, Global OAuth `zdg-rubriccheck-qa` / `3202`)
   - Live Checkout (`luflow-pay`): `https://pay.luflow.dev/checkout/rubriccheck` | Product Site (`luflow-site`): `https://luflow.dev/rubriccheck/`
-  - Submission Pack: `marketplace-submission/` (`rubriccheck-qa-1.0.0.zip`, `listing-copy.md`, `final-submission-checklist.md`, `icons/`, `screenshots/`)
-  - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck` (`main`)
-- **Next Step:** Follow `marketplace-submission/final-submission-checklist.md` to upload ZIP & submit in Zendesk Partner Portal when ready.
+  - Submission Pack: `marketplace-submission/` (`rubriccheck-qa-1.0.0.zip`, `listing-copy.md`, `final-submission-checklist.md`)
+- **Next Step:** User clicks `Submit` on Step 5 -> send new public `app_id` -> update `ZENDESK_APP_ID=<NEW_ID>,1320392` on Cloud Run.

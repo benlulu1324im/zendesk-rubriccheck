@@ -7,7 +7,7 @@
 ## 1. Ready-to-Upload Package & Assets
 
 - **Production ZAF ZIP (upload this file):**
-  - `marketplace-submission/rubriccheck-qa-1.0.0.zip` *(identical copy at `zaf-app/tmp/rubriccheck-qa-1.0.0.zip`, 205 KB, POSIX `/` paths, 67/67 spec checks passed)*
+  - `marketplace-submission/rubriccheck-qa-1.0.0.zip` *(identical copy at `zaf-app/tmp/rubriccheck-qa-1.0.0.zip`, 212 KB, POSIX `/` paths, 67/67 spec checks passed, Zendesk live ZAT validated with **0 errors, 0 warnings**)*
   - Contains ONLY clean production files: `manifest.json` (`signedUrls: true`, live Cloud Run URLs, canonical `https://luflow.dev/rubriccheck/terms`), `translations/en.json` (72-char short description), `assets/logo.png` (320x320), `assets/logo-small.png` (128x128), `assets/icon_nav_bar.svg`, `assets/screenshot-0.png`, `assets/screenshot-1.png`, `assets/screenshot-2.png`.
 - **Icons (`marketplace-submission/icons/`):** `logo.png` (320x320), `logo-small.png` (128x128), `icon_nav_bar.svg`
 - **Screenshots (`marketplace-submission/screenshots/`):**
@@ -53,6 +53,9 @@ npx @zendesk/zcli apps:validate zaf-app
    - Select **Global OAuth** (`zdg-rubriccheck-qa`, approved `#52967`).
    - Select **Freemium / Paid externally** (Free tier included + external billing via Paddle at `https://pay.luflow.dev/checkout/rubriccheck`).
    - Paste the **Private Reviewer Notes** section from `listing-copy.md` into the Reviewer Instructions box.
-6. **Optional Post-Approval App ID Sync:**
-   - Once Zendesk assigns the **public Marketplace `app_id`** during portal submission (check the portal URL / App Settings), verify or update `ZENDESK_APP_ID` on Cloud Run `rubriccheck-qa` if Zendesk issues a new production `app_id` different from dev `1320392` (so RS256 `signedUrls` public key fetches use the public Marketplace `app_id`!).
-7. **Final Review & Click Submit for Review** (when you are ready).
+6. **Post-Submit Public App ID Sync (10 seconds):**
+   - Zendesk Partner Portal (`/apps/new`) assigns the new public Marketplace `app_id` only **after** clicking `Submit`.
+   - Cloud Run (`rubriccheck-qa-00024-22b`, `v25`) already supports comma-separated multi-`ZENDESK_APP_ID` RS256 verification and sends all 3 mandatory `X-Zendesk-Marketplace-*` headers (`Name: RubricCheck QA`, `Organization-Id: 8639`, `App-Id: <primary>`).
+   - Immediately after clicking `Submit`, run (or share the new `app_id` with the agent):
+     `gcloud run services update rubriccheck-qa --region=us-central1 --project=sheetproof-prod-2611 --update-env-vars="ZENDESK_APP_ID=<NEW_PUBLIC_APP_ID>,1320392"`
+7. **Final Review & Click Submit** in the open Partner Portal tab (`https://apps.zendesk.com/apps/new` Step 5) when ready.

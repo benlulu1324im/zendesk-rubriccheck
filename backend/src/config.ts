@@ -21,6 +21,8 @@ export interface AppConfig {
   rateLimitApiPerMin: number;
   rateLimitWebhookPerMin: number;
   zendeskAppId: string;
+  zendeskMarketplaceName: string;
+  zendeskMarketplaceOrgId: string;
   zendeskOAuthClientId: string;
   zendeskOAuthClientSecret: string;
   zendeskOAuthScopes: string;
@@ -115,6 +117,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     rateLimitApiPerMin: Math.max(5, Number(env.RATE_LIMIT_API_PER_MIN ?? 120)),
     rateLimitWebhookPerMin: Math.max(10, Number(env.RATE_LIMIT_WEBHOOK_PER_MIN ?? 240)),
     zendeskAppId: env.ZENDESK_APP_ID ?? '',
+    zendeskMarketplaceName: env.ZENDESK_MARKETPLACE_NAME ?? 'RubricCheck QA',
+    zendeskMarketplaceOrgId: env.ZENDESK_MARKETPLACE_ORG_ID ?? '8639',
     zendeskOAuthClientId: env.ZENDESK_OAUTH_CLIENT_ID ?? 'zdg-rubriccheck-qa',
     zendeskOAuthClientSecret: env.ZENDESK_OAUTH_CLIENT_SECRET ?? '',
     zendeskOAuthScopes:

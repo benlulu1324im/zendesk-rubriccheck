@@ -39,20 +39,28 @@ export class ZafAuthService {
     throw new Error('Unable to determine Zendesk subdomain from ZAF JWT');
   }
 
-  private async getPublicKeyPem(subdomain: string, forceRefresh = false): Promise<string> {
-    if (!this.config.zendeskAppId) {
-      throw new Error('ZENDESK_APP_ID is required to verify ZAF signedUrls JWT');
-    }
-    const cacheKey = `${subdomain}:${this.config.zendeskAppId}`;
+  private getConfiguredAppIds(): string[] {
+    return this.config.zendeskAppId
+      .split(',')
+      .map((id) => id.trim())
+      .filter((id) => /^\d+$/.test(id));
+  }
+
+  private async getPublicKeyPem(
+    subdomain: string,
+    appId: string,
+    forceRefresh = false,
+  ): Promise<string> {
+    const cacheKey = `${subdomain}:${appId}`;
     const cached = this.keyCache.get(cacheKey);
     if (!forceRefresh && cached && Date.now() - cached.fetchedAt < KEY_CACHE_TTL_MS) {
       return cached.pem;
     }
 
-    const url = `https://${subdomain}.zendesk.com/api/v2/apps/${encodeURIComponent(this.config.zendeskAppId)}/public_key.pem`;
+    const url = `https://${subdomain}.zendesk.com/api/v2/apps/${encodeURIComponent(appId)}/public_key.pem`;
     const res = await this.fetchImpl(url, { signal: AbortSignal.timeout(10_000) });
     if (!res.ok) {
-      throw new Error(`Failed to fetch Zendesk app public key (${res.status})`);
+      throw new Error(`Failed to fetch Zendesk app public key for app ${appId} (${res.status})`);
     }
     const pem = await res.text();
     this.keyCache.set(cacheKey, { pem, fetchedAt: Date.now() });
@@ -62,15 +70,35 @@ export class ZafAuthService {
   async verifySignedUrlJwt(token: string): Promise<VerifiedZafContext> {
     const unverified = decodeJwtPayloadUnsafe<Record<string, unknown>>(token);
     const subdomain = this.extractSubdomainFromClaims(unverified);
+    const appIds = this.getConfiguredAppIds();
+    if (appIds.length === 0) {
+      throw new Error('ZENDESK_APP_ID is required to verify ZAF signedUrls JWT');
+    }
 
-    let verified: Record<string, unknown>;
-    try {
-      const pem = await this.getPublicKeyPem(subdomain, false);
-      verified = verifyRs256Jwt(token, pem);
-    } catch {
-      // Retry once with a fresh public key in case of key rotation
-      const freshPem = await this.getPublicKeyPem(subdomain, true);
-      verified = verifyRs256Jwt(token, freshPem);
+    let verified: Record<string, unknown> | null = null;
+    let lastError: unknown = null;
+
+    for (const appId of appIds) {
+      try {
+        const pem = await this.getPublicKeyPem(subdomain, appId, false);
+        verified = verifyRs256Jwt(token, pem);
+        break;
+      } catch (firstErr) {
+        try {
+          // Retry once with a fresh public key in case of key rotation
+          const freshPem = await this.getPublicKeyPem(subdomain, appId, true);
+          verified = verifyRs256Jwt(token, freshPem);
+          break;
+        } catch (secondErr) {
+          lastError = secondErr ?? firstErr;
+        }
+      }
+    }
+
+    if (!verified) {
+      throw lastError instanceof Error
+        ? lastError
+        : new Error('Unable to verify Zendesk signedUrls JWT');
     }
 
     return {

@@ -1539,4 +1539,67 @@ describe('RubricCheck Backend End-to-End Flows', () => {
     expect(agentCfg.checkoutUrl).toBe('');
     expect(agentCfg.clientToken).toBe('');
   });
+
+  it('supports comma-separated ZENDESK_APP_ID values for simultaneous dev and public Marketplace RS256 verification', async () => {
+    const keyDev = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const keyPublic = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+
+    const multiFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/v2/apps/1320392/public_key.pem')) {
+        return new Response(keyDev.publicKey, { status: 200 });
+      }
+      if (url.endsWith('/api/v2/apps/998877/public_key.pem')) {
+        return new Response(keyPublic.publicKey, { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const multiCfg = loadConfig({
+      NODE_ENV: 'production',
+      ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      SESSION_SECRET: 'production-session-secret-minimum-32-chars-ok',
+      ZENDESK_APP_ID: '998877,1320392',
+    });
+
+    const zafSvc = new ZafAuthService(multiCfg, multiFetch);
+    const makeJwt = (privPem: string, sub: string) => {
+      const now = Math.floor(Date.now() / 1000);
+      const hdr = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+      const pay = Buffer.from(
+        JSON.stringify({ iss: 'd3v-luflow.zendesk.com', sub, exp: now + 300 }),
+      ).toString('base64url');
+      const signer = crypto.createSign('RSA-SHA256');
+      signer.update(`${hdr}.${pay}`);
+      return `${hdr}.${pay}.${signer.sign(privPem).toString('base64url')}`;
+    };
+
+    const verifiedPublic = await zafSvc.verifySignedUrlJwt(makeJwt(keyPublic.privateKey, 'user_pub'));
+    expect(verifiedPublic.subdomain).toBe('d3v-luflow');
+    expect(verifiedPublic.userId).toBe('user_pub');
+
+    const verifiedDev = await zafSvc.verifySignedUrlJwt(makeJwt(keyDev.privateKey, 'user_dev'));
+    expect(verifiedDev.subdomain).toBe('d3v-luflow');
+    expect(verifiedDev.userId).toBe('user_dev');
+
+    // Verify mandatory Zendesk Marketplace API headers are attached on every external Zendesk API call
+    let capturedHeaders: Record<string, string> = {};
+    const headerSpyFetch: typeof fetch = async (_input, init) => {
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+      return new Response(JSON.stringify({ access_token: 'tok', expires_in: 1800 }), { status: 200 });
+    };
+    const zdClient = new ZendeskClient(multiCfg, repo, headerSpyFetch);
+    await zdClient.exchangeCodeForTokens('d3v-luflow', 'auth_code_123');
+    expect(capturedHeaders['X-Zendesk-Marketplace-Name']).toBe('RubricCheck QA');
+    expect(capturedHeaders['X-Zendesk-Marketplace-Organization-Id']).toBe('8639');
+    expect(capturedHeaders['X-Zendesk-Marketplace-App-Id']).toBe('998877');
+  });
 });

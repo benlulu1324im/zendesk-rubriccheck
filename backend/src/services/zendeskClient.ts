@@ -129,6 +129,21 @@ export class ZendeskClient {
     return `https://${clean}.zendesk.com/oauth/authorizations/new?${params.toString()}`;
   }
 
+  private marketplaceHeaders(): Record<string, string> {
+    const primaryAppId = this.config.zendeskAppId
+      .split(',')
+      .map((s) => s.trim())
+      .find((s) => /^\d+$/.test(s));
+    const headers: Record<string, string> = {
+      'X-Zendesk-Marketplace-Name': this.config.zendeskMarketplaceName,
+      'X-Zendesk-Marketplace-Organization-Id': this.config.zendeskMarketplaceOrgId,
+    };
+    if (primaryAppId) {
+      headers['X-Zendesk-Marketplace-App-Id'] = primaryAppId;
+    }
+    return headers;
+  }
+
   async exchangeCodeForTokens(
     subdomain: string,
     code: string,
@@ -140,7 +155,10 @@ export class ZendeskClient {
     const redirectUri = `${this.config.appBaseUrl}/oauth/zendesk/callback`;
     const res = await this.fetchImpl(`https://${clean}.zendesk.com/oauth/tokens`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...this.marketplaceHeaders(),
+      },
       body: JSON.stringify({
         grant_type: 'authorization_code',
         code,
@@ -255,7 +273,10 @@ export class ZendeskClient {
           `https://${latestTenant.zendeskSubdomain}.zendesk.com/oauth/tokens`,
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              ...this.marketplaceHeaders(),
+            },
             body: JSON.stringify({
               grant_type: 'refresh_token',
               refresh_token: refreshToken,
@@ -311,6 +332,7 @@ export class ZendeskClient {
     const executeRequest = (token: string) => {
       const baseHeaders: Record<string, string> = {
         Authorization: `Bearer ${token}`,
+        ...this.marketplaceHeaders(),
       };
       if (init.body !== undefined) {
         baseHeaders['Content-Type'] = 'application/json';
