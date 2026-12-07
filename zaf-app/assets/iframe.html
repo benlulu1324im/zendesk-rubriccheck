@@ -23,7 +23,7 @@
             var meta = results[0] || {};
             var ctx = results[1] || {};
             var ticketData = results[2] || {};
-            var baseUrl = (meta.settings && meta.settings.backend_url ? meta.settings.backend_url : 'http://localhost:5173').replace(/\/$/, '');
+            var baseUrl = (meta.settings && meta.settings.backend_url ? meta.settings.backend_url : 'https://rubriccheck-qa-118913222926.us-central1.run.app').replace(/\/$/, '');
             var ticketId = ticketData['ticket.id'] ? '&ticket_id=' + encodeURIComponent(ticketData['ticket.id']) : '';
             var subdomain = ctx.account && ctx.account.subdomain ? '&subdomain=' + encodeURIComponent(ctx.account.subdomain) : '';
             var iframe = document.createElement('iframe');

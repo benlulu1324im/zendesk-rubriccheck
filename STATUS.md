@@ -1,19 +1,18 @@
 # RubricCheck QA (Lu Flow) — Status
-- **Last Updated:** 2026-12-07 22:02
-- **Current Phase:** Stage 3 Part A Complete — Global OAuth Hardened & Live Verified (Stopped cleanly awaiting `luflow-pay` & `luflow-site` Handoff)
+- **Last Updated:** 2026-12-07 23:15
+- **Current Phase:** Stage 3 Part B Complete — Production Live & Marketplace Package Ready (Stopped before Submit/Publish)
 - **Health:** GREEN
-- **Guardrails Check:** Strict Role Split: THIS repo owns ONLY app code, Backend, Global OAuth & Marketplace package (`0` touches to `../luflow-pay`, `../luflow-site`, Paddle Live catalog creation, Framer, SheetProof, Stem Rescue; NEVER click Submit/Publish without user approval) | Still on Paddle Sandbox (`PADDLE_ENV=sandbox`) | `ALERT_EMAIL=muziclulu@gmail.com` (`support@luflow.dev` public) | Auto-Redact OFF (`>=0.95`) | Zero Ticket Content Storage | `0` internal stack/model leaks
+- **Guardrails Check:** NEVER clicked Submit/Publish in Zendesk Marketplace | `0` touches to `../luflow-pay`, `../luflow-site`, Paddle products/prices, Framer, SheetProof, Stem Rescue | `0` secrets in git/logs/STATUS/chat (both Live secrets stored strictly in GCP Secret Manager) | `0` live payments made | `ALERT_EMAIL=muziclulu@gmail.com` (`support@luflow.dev` public) | Auto-Redact OFF (`>=0.95`) | Zero Ticket Content Storage | `0` internal stack/model leaks
 - **Completed:**
-  - **Stage 2.5 Hardening & Stress QA:** `25/25` live stress matrix (`0` mocks, `0` fallbacks), full Paddle Sandbox 4-tier lifecycle, RBAC (`admin`/`agent`), real Zendesk Dark Mode, `260px`–`1440px` responsive verification, clean 3-ticket demo (`#2`, `#3`, `#4`, `3/100 Free`)
-  - **Stage 3 Part A — Global OAuth Subdomain Regex Hardening:** Enforced Zendesk's exact 63-char RFC regex (`/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/`) across `packages/shared`, `/oauth/zendesk/start`, `/oauth/zendesk/callback`, `/webhooks/zendesk`, `zafAuth.ts`, and `zendeskClient.ts` (`25/25` Vitest passing, `build` & `typecheck` green)
-  - **Stage 3 Part A — Live Global OAuth & `refresh_token` Rotation Verified:** Deployed Cloud Run `rubriccheck-qa-00022-rh2`; verified `12/12` live subdomain regex checks (`302`/`400`), live Global OAuth consent (`zdg-rubriccheck-qa`) on `d3v-luflow.zendesk.com`, and live `refresh_token` rotation via Firestore distributed lock (`rotatedAccess: true`, `rotatedRefresh: true`, TTL `1829s`, `0` quota used)
-  - **Stage 3 Part A — Handoff Specs Prepared:** Extracted 1:1 code-verified Handoff Specs for `luflow-pay` (tiers, prices, webhook URL, `custom_data`/query contract) and `luflow-site` (1:1 pricing/quotas, required Marketplace URLs, security/PII/AI technical privacy details)
-- **In Progress:** Paused cleanly at end of Stage 3 Part A
-- **Blockers / Waiting on User:** Waiting for user to return from `luflow-pay` & `luflow-site` chats with Live `checkout_url` (`https://pay.luflow.dev/...`), Live Paddle `Product IDs` / `Price IDs` / `Client Token` / `Webhook Secret`, and approval to proceed to Stage 3 Part B
+  - **Step 1 — GCP Secret Manager:** Created & IAM-bound `rubriccheck-paddle-webhook-secret` (from `ntfset_01m992203mq0dvc7nab671mswj`) and minimal-scope `rubriccheck-paddle-api-key` (`RubricCheck QA Cloud Run Live`: `Customer portal sessions:Write`, `Customers:Read`, `Subscriptions:Read`); untouched existing secrets/keys
+  - **Step 2 — Production Billing, Canonical URLs & Cloud Run (`rubriccheck-qa-00023-t9x`):** Wired `PADDLE_ENV=production`, `CHECKOUT_URL=https://pay.luflow.dev/checkout/rubriccheck`, 3 Live Product IDs, 6 Live Price IDs, Live Client Token, and 2 Secret Manager mounts; updated all links/manifests to canonical `https://luflow.dev/rubriccheck/*` (no `.html`, all HTTP 200); cleaned legacy Sandbox IDs on `d3v-luflow` Firestore (`planTier: free`, `3/100`); `26/26` Vitest + `build` + `typecheck` green; `0` ERROR/5xx logs; opened Live Growth Annual checkout (`$1,548/yr`, `d3v-luflow`, `buy.paddle.com`) and closed immediately without paying
+  - **Step 3 — Production `zaf-app/` Package:** Updated `manifest.json` (`signedUrls: true`, live Cloud Run URLs, canonical Terms URL) & `translations/en.json` (`short_description` 72 chars `<=80`), replaced `screenshot-{0,1,2}.png` with crisp `1024x768` 100% English captures, passed `67/67` ZAF Marketplace spec checks, built POSIX `/` ZIP (`marketplace-submission/rubriccheck-qa-1.0.0.zip`, `205 KB`)
+  - **Step 4 — `marketplace-submission/` Pack:** Created 6 clean English screenshots (`0` Hebrew, `0` PII, `0` leaks), verified icons (`320x320`, `128x128`, SVG), `listing-copy.md` (1:1 copy-paste ready), and `final-submission-checklist.md` (exact last portal clicks including public `ZENDESK_APP_ID` sync reminder)
+- **In Progress:** Stopped cleanly before Zendesk Marketplace Submit/Publish
+- **Blockers / Waiting on User:** User final review & manual upload/submit of `marketplace-submission/rubriccheck-qa-1.0.0.zip` in Zendesk Partner Portal (+ sync public `ZENDESK_APP_ID` on Cloud Run once assigned)
 - **Live Links & Artifacts:**
-  - Cloud Run: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00022-rh2`)
-  - Production Paddle Webhook URL: `https://rubriccheck-qa-118913222926.us-central1.run.app/webhooks/paddle`
-  - Zendesk Dev Workspace: `https://d3v-luflow.zendesk.com` (Suite Enterprise Sponsored; Global OAuth `zdg-rubriccheck-qa` LIVE)
-  - External Sibling Owners: `https://luflow.dev/rubriccheck/*` (`../luflow-site`) | `https://pay.luflow.dev/checkout` (`../luflow-pay`)
+  - Cloud Run Production: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00023-t9x`, `paddleEnv: production`)
+  - Live Checkout (`luflow-pay`): `https://pay.luflow.dev/checkout/rubriccheck` | Product Site (`luflow-site`): `https://luflow.dev/rubriccheck/`
+  - Submission Pack: `marketplace-submission/` (`rubriccheck-qa-1.0.0.zip`, `listing-copy.md`, `final-submission-checklist.md`, `icons/`, `screenshots/`)
   - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck` (`main`)
-- **Next Step:** Upon receiving `checkout_url`, Live `Price IDs`, and approval from `luflow-pay` & `luflow-site`, execute Stage 3 Part B (wire Live billing config, final ZAF package validation, Marketplace assets & review before user-approved submission).
+- **Next Step:** Follow `marketplace-submission/final-submission-checklist.md` to upload ZIP & submit in Zendesk Partner Portal when ready.

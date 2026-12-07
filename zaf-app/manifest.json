@@ -9,25 +9,17 @@
   "private": false,
   "version": "1.0.0",
   "frameworkVersion": "2.0",
-  "signedUrls": false,
-  "termsConditionsURL": "https://luflow.dev/rubriccheck/terms.html",
+  "signedUrls": true,
+  "termsConditionsURL": "https://luflow.dev/rubriccheck/terms",
   "location": {
     "support": {
       "ticket_sidebar": {
-        "url": "assets/iframe.html?view=sidebar",
+        "url": "https://rubriccheck-qa-118913222926.us-central1.run.app/zaf/sidebar",
         "flexible": true
       },
       "nav_bar": {
-        "url": "assets/iframe.html?view=dashboard"
+        "url": "https://rubriccheck-qa-118913222926.us-central1.run.app/zaf/dashboard"
       }
     }
-  },
-  "parameters": [
-    {
-      "name": "backend_url",
-      "type": "text",
-      "required": false,
-      "default": "https://rubriccheck-qa-118913222926.us-central1.run.app"
-    }
-  ]
+  }
 }

@@ -26,6 +26,7 @@ export interface AppConfig {
   zendeskOAuthScopes: string;
   zendeskDevMode: boolean;
   paddleEnv: 'sandbox' | 'production';
+  checkoutUrl: string;
   paddleApiKey: string;
   paddleWebhookSecret: string;
   paddleClientToken: string;
@@ -123,28 +124,50 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         ? env.ZENDESK_DEV_MODE === 'true'
         : nodeEnv !== 'production',
     paddleEnv,
+    checkoutUrl: (
+      env.CHECKOUT_URL ??
+      (paddleEnv === 'production' ? 'https://pay.luflow.dev/checkout/rubriccheck' : '')
+    ).replace(/\/$/, ''),
     paddleApiKey: env.PADDLE_API_KEY ?? '',
     paddleWebhookSecret: env.PADDLE_WEBHOOK_SECRET ?? '',
     paddleClientToken:
       env.PADDLE_CLIENT_TOKEN ??
       (paddleEnv === 'sandbox' ? 'test_3ba5393e297d523995d63e11244' : ''),
     paddleProducts: {
-      starter: env.PADDLE_PRODUCT_STARTER ?? SANDBOX_DEFAULT_PRODUCTS.starter,
-      growth: env.PADDLE_PRODUCT_GROWTH ?? SANDBOX_DEFAULT_PRODUCTS.growth,
-      scale: env.PADDLE_PRODUCT_SCALE ?? SANDBOX_DEFAULT_PRODUCTS.scale,
+      starter:
+        env.PADDLE_PRODUCT_STARTER ??
+        (paddleEnv === 'sandbox' ? SANDBOX_DEFAULT_PRODUCTS.starter : ''),
+      growth:
+        env.PADDLE_PRODUCT_GROWTH ??
+        (paddleEnv === 'sandbox' ? SANDBOX_DEFAULT_PRODUCTS.growth : ''),
+      scale:
+        env.PADDLE_PRODUCT_SCALE ??
+        (paddleEnv === 'sandbox' ? SANDBOX_DEFAULT_PRODUCTS.scale : ''),
     },
     paddlePrices: {
       starter: {
-        monthly: env.PADDLE_PRICE_STARTER_MONTHLY ?? SANDBOX_DEFAULT_PRICES.starter.monthly,
-        annual: env.PADDLE_PRICE_STARTER_ANNUAL ?? SANDBOX_DEFAULT_PRICES.starter.annual,
+        monthly:
+          env.PADDLE_PRICE_STARTER_MONTHLY ??
+          (paddleEnv === 'sandbox' ? SANDBOX_DEFAULT_PRICES.starter.monthly : ''),
+        annual:
+          env.PADDLE_PRICE_STARTER_ANNUAL ??
+          (paddleEnv === 'sandbox' ? SANDBOX_DEFAULT_PRICES.starter.annual : ''),
       },
       growth: {
-        monthly: env.PADDLE_PRICE_GROWTH_MONTHLY ?? SANDBOX_DEFAULT_PRICES.growth.monthly,
-        annual: env.PADDLE_PRICE_GROWTH_ANNUAL ?? SANDBOX_DEFAULT_PRICES.growth.annual,
+        monthly:
+          env.PADDLE_PRICE_GROWTH_MONTHLY ??
+          (paddleEnv === 'sandbox' ? SANDBOX_DEFAULT_PRICES.growth.monthly : ''),
+        annual:
+          env.PADDLE_PRICE_GROWTH_ANNUAL ??
+          (paddleEnv === 'sandbox' ? SANDBOX_DEFAULT_PRICES.growth.annual : ''),
       },
       scale: {
-        monthly: env.PADDLE_PRICE_SCALE_MONTHLY ?? SANDBOX_DEFAULT_PRICES.scale.monthly,
-        annual: env.PADDLE_PRICE_SCALE_ANNUAL ?? SANDBOX_DEFAULT_PRICES.scale.annual,
+        monthly:
+          env.PADDLE_PRICE_SCALE_MONTHLY ??
+          (paddleEnv === 'sandbox' ? SANDBOX_DEFAULT_PRICES.scale.monthly : ''),
+        annual:
+          env.PADDLE_PRICE_SCALE_ANNUAL ??
+          (paddleEnv === 'sandbox' ? SANDBOX_DEFAULT_PRICES.scale.annual : ''),
       },
     },
   };

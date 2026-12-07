@@ -820,6 +820,7 @@ export function createApp(deps: AppDependencies) {
     return c.json({
       ...base,
       canManageBilling: admin,
+      checkoutUrl: admin ? base.checkoutUrl : '',
       clientToken: admin ? base.clientToken : '',
       hasPortalAccess: admin && base.hasPortalAccess,
     });

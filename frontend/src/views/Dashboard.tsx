@@ -453,7 +453,29 @@ export function Dashboard({
 
   function openPaddleCheckout(tier: 'starter' | 'growth' | 'scale') {
     if (!billing) return;
+    const cycle = annualBilling ? 'annual' : 'monthly';
     const priceId = annualBilling ? billing.prices[tier].annual : billing.prices[tier].monthly;
+
+    if (billing.checkoutUrl) {
+      const target = new URL(billing.checkoutUrl);
+      if (priceId) target.searchParams.set('price_id', priceId);
+      target.searchParams.set('tier', tier);
+      target.searchParams.set('cycle', cycle);
+      target.searchParams.set('app', 'rubriccheck-qa');
+      target.searchParams.set('zendesk_subdomain', billing.subdomain);
+      target.searchParams.set('theme', colorScheme);
+      window.open(target.toString(), '_blank', 'noopener,noreferrer');
+      onNotify('Opening secure checkout in a new tab…');
+      const onReturnFocus = () => {
+        window.removeEventListener('focus', onReturnFocus);
+        window.setTimeout(() => {
+          void refreshAll();
+        }, 1200);
+      };
+      window.addEventListener('focus', onReturnFocus);
+      return;
+    }
+
     if (!billing.clientToken) {
       onNotify('Billing checkout is not configured yet.');
       return;
@@ -2290,7 +2312,34 @@ export function Dashboard({
                     <LockIcon size={14} />
                     <span>
                       Zero ticket content stored. Conversations and attachments are evaluated in
-                      ephemeral memory and never used for AI training. Support:{' '}
+                      ephemeral memory and never used for AI training.{' '}
+                      <a
+                        className="btn-link"
+                        href="https://luflow.dev/rubriccheck/privacy"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        Privacy
+                      </a>
+                      {' · '}
+                      <a
+                        className="btn-link"
+                        href="https://luflow.dev/rubriccheck/terms"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        Terms
+                      </a>
+                      {' · '}
+                      <a
+                        className="btn-link"
+                        href="https://luflow.dev/rubriccheck/support"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        Support
+                      </a>
+                      {' · '}
                       <a className="btn-link" href="mailto:support@luflow.dev">
                         support@luflow.dev
                       </a>

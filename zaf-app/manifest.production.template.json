@@ -10,7 +10,7 @@
   "version": "1.0.0",
   "frameworkVersion": "2.0",
   "signedUrls": true,
-  "termsConditionsURL": "https://luflow.dev/rubriccheck/terms.html",
+  "termsConditionsURL": "https://luflow.dev/rubriccheck/terms",
   "location": {
     "support": {
       "ticket_sidebar": {

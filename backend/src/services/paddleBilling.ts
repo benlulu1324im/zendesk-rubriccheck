@@ -90,6 +90,7 @@ export class PaddleBillingService {
   getClientCheckoutConfig(tenant: TenantRecord) {
     return {
       environment: this.config.paddleEnv,
+      checkoutUrl: this.config.checkoutUrl,
       clientToken: this.config.paddleClientToken,
       subdomain: tenant.zendeskSubdomain,
       currentTier: tenant.planTier,

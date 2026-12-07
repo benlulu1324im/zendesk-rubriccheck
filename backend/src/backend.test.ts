@@ -1483,4 +1483,60 @@ describe('RubricCheck Backend End-to-End Flows', () => {
       expect(res.headers.get('location')).toBeNull();
     }
   });
+
+  it('exposes Live checkoutUrl for admins, strips it for agents, and never falls back to Sandbox catalog IDs in production', async () => {
+    const prodBillingConfig = loadConfig({
+      NODE_ENV: 'production',
+      ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      SESSION_SECRET: 'production-session-secret-minimum-32-chars-ok',
+      ZENDESK_DEV_MODE: 'true',
+      PADDLE_ENV: 'production',
+      CHECKOUT_URL: 'https://pay.luflow.dev/checkout/rubriccheck',
+      PADDLE_PRODUCT_STARTER: 'pro_01m9921ysz27azvd81mphjer1f',
+      PADDLE_PRICE_STARTER_MONTHLY: 'pri_01m9921z9gr6tbyj29q903zy68',
+      PADDLE_CLIENT_TOKEN: 'live_86a2a049a6bc498cdf7a6b137b6',
+    });
+    expect(prodBillingConfig.paddleProducts.growth).toBe('');
+    expect(prodBillingConfig.paddlePrices.growth.monthly).toBe('');
+
+    const prodBillingApp = createApp({
+      config: prodBillingConfig,
+      repo,
+    });
+
+    const getRoleToken = async (role: 'admin' | 'agent') => {
+      const res = await prodBillingApp.request('/api/session/dev', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subdomain: 'live-check-org', userRole: role }),
+      });
+      return ((await res.json()) as { token: string }).token;
+    };
+
+    const adminTok = await getRoleToken('admin');
+    const agentTok = await getRoleToken('agent');
+
+    const adminCfg = (await (
+      await prodBillingApp.request('/api/billing/config', {
+        headers: { Authorization: `Bearer ${adminTok}` },
+      })
+    ).json()) as {
+      environment: string;
+      checkoutUrl: string;
+      clientToken: string;
+      prices: { starter: { monthly: string } };
+    };
+    expect(adminCfg.environment).toBe('production');
+    expect(adminCfg.checkoutUrl).toBe('https://pay.luflow.dev/checkout/rubriccheck');
+    expect(adminCfg.prices.starter.monthly).toBe('pri_01m9921z9gr6tbyj29q903zy68');
+
+    const agentCfg = (await (
+      await prodBillingApp.request('/api/billing/config', {
+        headers: { Authorization: `Bearer ${agentTok}` },
+      })
+    ).json()) as { checkoutUrl: string; clientToken: string; canManageBilling: boolean };
+    expect(agentCfg.canManageBilling).toBe(false);
+    expect(agentCfg.checkoutUrl).toBe('');
+    expect(agentCfg.clientToken).toBe('');
+  });
 });

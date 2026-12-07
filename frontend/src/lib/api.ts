@@ -75,6 +75,7 @@ export interface OverviewDTO {
 
 export interface BillingConfigDTO {
   environment: 'sandbox' | 'production';
+  checkoutUrl?: string;
   clientToken: string;
   subdomain: string;
   currentTier: PlanTier;
