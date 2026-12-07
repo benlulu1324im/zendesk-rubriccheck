@@ -1457,4 +1457,30 @@ describe('RubricCheck Backend End-to-End Flows', () => {
     expect(csvText).toContain('"\'=HYPERLINK(""evil"")"');
     expect(csvText).toContain('evaluated_at,ticket_id,assignee_id,rubric,scan_mode,score,status');
   });
+
+  it('enforces Zendesk Global OAuth 63-char RFC subdomain validation before OAuth redirect', async () => {
+    const validCases = ['d3v-luflow', 'a', 'ab', 'Acme-Support', `${'a'.repeat(61)}9b`];
+    for (const sub of validCases) {
+      const res = await app.request(`/oauth/zendesk/start?subdomain=${encodeURIComponent(sub)}`);
+      expect(res.status).toBe(302);
+      const loc = res.headers.get('location') ?? '';
+      expect(loc.startsWith(`https://${sub.toLowerCase()}.zendesk.com/oauth/authorizations/new?`)).toBe(true);
+    }
+
+    const invalidCases = [
+      '',
+      '-leading',
+      'trailing-',
+      '-both-',
+      'a'.repeat(64),
+      'evil.attacker.com',
+      'acme_corp',
+      'acme/path',
+    ];
+    for (const sub of invalidCases) {
+      const res = await app.request(`/oauth/zendesk/start?subdomain=${encodeURIComponent(sub)}`);
+      expect(res.status).toBe(400);
+      expect(res.headers.get('location')).toBeNull();
+    }
+  });
 });

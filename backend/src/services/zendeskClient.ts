@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { isValidZendeskSubdomain } from '@rubriccheck/shared';
 import type { AppConfig } from '../config.js';
 import type { Repository, TenantRecord } from '../db/repository.js';
 import { decryptSecret, encryptSecret } from '../utils/crypto.js';
@@ -114,6 +115,9 @@ export class ZendeskClient {
 
   buildAuthorizeUrl(subdomain: string, signedState: string): string {
     const clean = subdomain.trim().toLowerCase();
+    if (!isValidZendeskSubdomain(clean)) {
+      throw new Error('Invalid Zendesk subdomain');
+    }
     const redirectUri = `${this.config.appBaseUrl}/oauth/zendesk/callback`;
     const params = new URLSearchParams({
       response_type: 'code',
@@ -130,6 +134,9 @@ export class ZendeskClient {
     code: string,
   ): Promise<{ accessToken: string; refreshToken: string | null; expiresInSec: number }> {
     const clean = subdomain.trim().toLowerCase();
+    if (!isValidZendeskSubdomain(clean)) {
+      throw new Error('Invalid Zendesk subdomain');
+    }
     const redirectUri = `${this.config.appBaseUrl}/oauth/zendesk/callback`;
     const res = await this.fetchImpl(`https://${clean}.zendesk.com/oauth/tokens`, {
       method: 'POST',

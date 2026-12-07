@@ -1,19 +1,19 @@
 # RubricCheck QA (Lu Flow) — Status
-- **Last Updated:** 2026-12-01 00:10
-- **Current Phase:** Stage 2.5 Stress QA & Production Hardening Complete (100% — Ready for Stage 3)
+- **Last Updated:** 2026-12-07 22:02
+- **Current Phase:** Stage 3 Part A Complete — Global OAuth Hardened & Live Verified (Stopped cleanly awaiting `luflow-pay` & `luflow-site` Handoff)
 - **Health:** GREEN
-- **Guardrails Check:** Paddle Sandbox ONLY (`0` touches to Paddle Live) | Zero Marketplace / YouTube submission | Zero touches to `../luflow-site`, `luflow.dev`, Cloudflare | `ALERT_EMAIL=muziclulu@gmail.com` (`support@luflow.dev` public) | Auto-Redact OFF (`>=0.95`) | Zero Ticket Content Storage | `0` internal stack/model/error leaks (`zaf-app` + `frontend` audited)
+- **Guardrails Check:** Strict Role Split: THIS repo owns ONLY app code, Backend, Global OAuth & Marketplace package (`0` touches to `../luflow-pay`, `../luflow-site`, Paddle Live catalog creation, Framer, SheetProof, Stem Rescue; NEVER click Submit/Publish without user approval) | Still on Paddle Sandbox (`PADDLE_ENV=sandbox`) | `ALERT_EMAIL=muziclulu@gmail.com` (`support@luflow.dev` public) | Auto-Redact OFF (`>=0.95`) | Zero Ticket Content Storage | `0` internal stack/model leaks
 - **Completed:**
-  - **Stage 0 UX, Tags & Scan Modes:** Sidebar auto-resize (`0` inner scroll/whitespace), native `nav_bar` + `openTicket` routing, unified shield logo + single-line embedded header, mutually exclusive Zendesk tags (`rc_pii_exposed` <-> `rc_pii_redacted`, `rc_qa_pass` <-> `rc_qa_review`), Attachment-Only PII Scan mode (`pii_only`), surgical multi-attachment PII pinpointing, Paddle `checkout.completed` auto-refresh
-  - **Stage 1 & 2 Enterprise Org + Full Paddle Sandbox Billing:** Configured 2nd Brand (`Lu Flow Enterprise`), 2 Groups (`Tier 1 Support`, `Billing & Compliance`), 3 Staff (`2` Agents + `1` Admin) on `d3v-luflow.zendesk.com`; verified real checkout overlay, webhooks, upgrades, cancel/downgrade & tier gates across Free -> Starter -> Growth (CSV export + hands-free Auto-Redact on Ticket `#5`) -> Scale (4/4 exact Multi-Brand+Group routing) -> Free
-  - **Stage 3 Stress Matrix (`25/25` Live, `0` Mocks, `0` Fallbacks):** All 6 PII categories across PNG/JPG/WebP/PDF, 3/3 clean zero-FP, multi-file surgical redaction (`#12`/`#13`), 4-page PDF page-4 PII, corrupt/oversized (`400`/`413`), Critical Fail, Hebrew/Spanish, 44K-char truncation, `excludeTags` (`0` quota), SHA-256 cache hit/invalidation, 5-ticket concurrent burst (`+5` exact atomic quota)
-  - **Stage 4 Security, RBAC, Dark Mode & Widths:** Server-side role lookup via minimal 4 OAuth scopes, Agent `403` + read-only Rubrics/Billing UI, live OAuth Reconnect verified, HTTP security headers + CSV formula escaping, real Zendesk Dark Mode (`Overview`/`Rubrics`/`Manual Scan`/`Billing`/`Sidebar`), `overflowX: false` across `260px`–`1440px`, forged JWT/webhook/dev-session attacks blocked (`401`/`403`)
-  - **Stage 5 Cleanup & Release:** Deployed Cloud Run `rubriccheck-qa-00021-z54` (`24/24` Vitest tests, `typecheck`, `build` green), cleaned `zaf-app/translations/en.json` stack leak, cleaned stress tickets/rubrics leaving 3 demo tickets (`#2`, `#3`, `#4`, `3/100 Free`), audited Cloud Run logs (`0` unexpected errors, `0` fallbacks)
-- **In Progress:** Stopped cleanly before Stage 3 (awaiting user approval + Global OAuth `#52967`)
-- **Blockers / Waiting on User:** Explicit Stage 3 approval (Paddle Live switch, YouTube demo, Zendesk Marketplace submission); Zendesk Global OAuth `#52967` (`zdg-rubriccheck-qa`) async review still pending
+  - **Stage 2.5 Hardening & Stress QA:** `25/25` live stress matrix (`0` mocks, `0` fallbacks), full Paddle Sandbox 4-tier lifecycle, RBAC (`admin`/`agent`), real Zendesk Dark Mode, `260px`–`1440px` responsive verification, clean 3-ticket demo (`#2`, `#3`, `#4`, `3/100 Free`)
+  - **Stage 3 Part A — Global OAuth Subdomain Regex Hardening:** Enforced Zendesk's exact 63-char RFC regex (`/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/`) across `packages/shared`, `/oauth/zendesk/start`, `/oauth/zendesk/callback`, `/webhooks/zendesk`, `zafAuth.ts`, and `zendeskClient.ts` (`25/25` Vitest passing, `build` & `typecheck` green)
+  - **Stage 3 Part A — Live Global OAuth & `refresh_token` Rotation Verified:** Deployed Cloud Run `rubriccheck-qa-00022-rh2`; verified `12/12` live subdomain regex checks (`302`/`400`), live Global OAuth consent (`zdg-rubriccheck-qa`) on `d3v-luflow.zendesk.com`, and live `refresh_token` rotation via Firestore distributed lock (`rotatedAccess: true`, `rotatedRefresh: true`, TTL `1829s`, `0` quota used)
+  - **Stage 3 Part A — Handoff Specs Prepared:** Extracted 1:1 code-verified Handoff Specs for `luflow-pay` (tiers, prices, webhook URL, `custom_data`/query contract) and `luflow-site` (1:1 pricing/quotas, required Marketplace URLs, security/PII/AI technical privacy details)
+- **In Progress:** Paused cleanly at end of Stage 3 Part A
+- **Blockers / Waiting on User:** Waiting for user to return from `luflow-pay` & `luflow-site` chats with Live `checkout_url` (`https://pay.luflow.dev/...`), Live Paddle `Product IDs` / `Price IDs` / `Client Token` / `Webhook Secret`, and approval to proceed to Stage 3 Part B
 - **Live Links & Artifacts:**
-  - Cloud Run: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00021-z54`)
-  - Zendesk Dev Workspace: `https://d3v-luflow.zendesk.com` (Suite Enterprise Sponsored — clean demo `#2`, `#3`, `#4`)
-  - Product Site (owned by `../luflow-site`): `https://luflow.dev/rubriccheck/`
-  - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck` (`main`) | QA Shots: `qa-screenshots/stage2.5-stress/` (`01`–`06`)
-- **Next Step:** Upon user approval & Global OAuth `#52967` confirmation, begin Stage 3 (isolated Paddle Live products, YouTube demo video, Zendesk Marketplace submission).
+  - Cloud Run: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00022-rh2`)
+  - Production Paddle Webhook URL: `https://rubriccheck-qa-118913222926.us-central1.run.app/webhooks/paddle`
+  - Zendesk Dev Workspace: `https://d3v-luflow.zendesk.com` (Suite Enterprise Sponsored; Global OAuth `zdg-rubriccheck-qa` LIVE)
+  - External Sibling Owners: `https://luflow.dev/rubriccheck/*` (`../luflow-site`) | `https://pay.luflow.dev/checkout` (`../luflow-pay`)
+  - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck` (`main`)
+- **Next Step:** Upon receiving `checkout_url`, Live `Price IDs`, and approval from `luflow-pay` & `luflow-site`, execute Stage 3 Part B (wire Live billing config, final ZAF package validation, Marketplace assets & review before user-approved submission).

@@ -6,6 +6,7 @@ import {
   PLAN_CATALOG,
   RUBRIC_TEMPLATES,
   RubricInputSchema,
+  isValidZendeskSubdomain,
 } from '@rubriccheck/shared';
 import { z } from 'zod';
 import type { AppConfig } from './config.js';
@@ -306,7 +307,7 @@ export function createApp(deps: AppDependencies) {
   // Zendesk Global OAuth 2.0 Flow
   app.get('/oauth/zendesk/start', async (c) => {
     const subdomain = (c.req.query('subdomain') ?? '').trim().toLowerCase();
-    if (!subdomain || !/^[a-z0-9-]+$/.test(subdomain)) {
+    if (!subdomain || !isValidZendeskSubdomain(subdomain)) {
       return c.json({ error: 'Valid Zendesk subdomain is required' }, 400);
     }
     const state = signHs256Jwt({ subdomain, purpose: 'zendesk_oauth' }, config.sessionSecret, 600);
@@ -333,8 +334,12 @@ export function createApp(deps: AppDependencies) {
       if (verifiedState.purpose !== 'zendesk_oauth') {
         throw new Error('Invalid OAuth state purpose');
       }
-      const tenant = await repo.getOrCreateTenant(verifiedState.subdomain);
-      const tokens = await zendesk.exchangeCodeForTokens(verifiedState.subdomain, code);
+      const cleanSubdomain = (verifiedState.subdomain ?? '').trim().toLowerCase();
+      if (!isValidZendeskSubdomain(cleanSubdomain)) {
+        throw new Error('Invalid Zendesk subdomain in OAuth state');
+      }
+      const tenant = await repo.getOrCreateTenant(cleanSubdomain);
+      const tokens = await zendesk.exchangeCodeForTokens(cleanSubdomain, code);
       const expiresAt = new Date(Date.now() + tokens.expiresInSec * 1000).toISOString();
 
       await repo.updateTenantOAuth(tenant.id, {
@@ -854,7 +859,9 @@ export function createApp(deps: AppDependencies) {
   app.post('/webhooks/zendesk', async (c) => {
     const rawBody = await c.req.text();
     const subdomain = (c.req.query('subdomain') ?? '').trim().toLowerCase();
-    if (!subdomain) return c.json({ error: 'Missing subdomain query param' }, 400);
+    if (!subdomain || !isValidZendeskSubdomain(subdomain)) {
+      return c.json({ error: 'Valid subdomain query param is required' }, 400);
+    }
 
     const tenant = await repo.getTenantBySubdomain(subdomain);
     if (!tenant) return c.json({ error: 'Unknown tenant' }, 404);

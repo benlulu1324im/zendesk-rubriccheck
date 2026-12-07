@@ -1,5 +1,17 @@
 import { z } from 'zod';
 
+/**
+ * Zendesk Global OAuth subdomain validation rule:
+ * - Length 1..63
+ * - Must begin and end with lowercase alphanumeric [a-z0-9]
+ * - May contain hyphens in the middle only (never leading/trailing)
+ */
+export const ZENDESK_SUBDOMAIN_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export function isValidZendeskSubdomain(value: string): boolean {
+  return ZENDESK_SUBDOMAIN_REGEX.test(value);
+}
+
 export const PlanTierSchema = z.enum(['free', 'starter', 'growth', 'scale']);
 export type PlanTier = z.infer<typeof PlanTierSchema>;
 

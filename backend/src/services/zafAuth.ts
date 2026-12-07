@@ -1,3 +1,4 @@
+import { isValidZendeskSubdomain } from '@rubriccheck/shared';
 import type { AppConfig } from '../config.js';
 import { decodeJwtPayloadUnsafe, verifyRs256Jwt } from '../utils/crypto.js';
 
@@ -27,9 +28,13 @@ export class ZafAuthService {
     const iss = String(claims.iss ?? '').trim();
     // Zendesk ZAF signedUrls JWT iss is either "{subdomain}.zendesk.com" or "https://{subdomain}.zendesk.com"
     const match = iss.match(/^(?:https?:\/\/)?([a-z0-9-]+)\.zendesk\.com(?:\/|$)/i);
-    if (match) return match[1].toLowerCase();
-    if (typeof claims.subdomain === 'string' && /^[a-z0-9-]+$/i.test(claims.subdomain)) {
-      return claims.subdomain.toLowerCase();
+    if (match) {
+      const candidate = match[1].toLowerCase();
+      if (isValidZendeskSubdomain(candidate)) return candidate;
+    }
+    if (typeof claims.subdomain === 'string') {
+      const candidate = claims.subdomain.trim().toLowerCase();
+      if (isValidZendeskSubdomain(candidate)) return candidate;
     }
     throw new Error('Unable to determine Zendesk subdomain from ZAF JWT');
   }
