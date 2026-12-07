@@ -1,17 +1,16 @@
 # RubricCheck QA (Lu Flow) — Status
-- **Last Updated:** 2026-12-08 00:06
-- **Current Phase:** Stage 4 — Submitted to Zendesk Marketplace Review (`app_id: 1324967`) & Paddle Live E2E 100% Verified
+- **Last Updated:** 2026-12-08 01:13
+- **Current Phase:** Stage 4 — Red-Team Security & Resilience Hardened Live (`v26`), In Zendesk Review (`app_id: 1324967`)
 - **Health:** GREEN
-- **Guardrails Check:** User manually submitted in Zendesk Marketplace & ran `$0` Live E2E | `0` touches to `../luflow-pay`, `../luflow-site`, Paddle catalog, Framer, SheetProof, Stem Rescue | `0` secrets in git/logs/STATUS/chat | Auto-Redact OFF (`>=0.95`) | Zero Ticket Content Storage | `0` internal stack/model leaks
+- **Guardrails Check:** `0` touches to `../luflow-pay`, `../luflow-site`, Paddle Live, Framer, SheetProof, Stem Rescue, Marketplace Portal, or ZAF ZIP | `ZENDESK_APP_ID=1324967,1320392` + 3 Marketplace headers preserved | `d3v-luflow` kept on `scale` (`2/15,000`, `0` test artifacts) | `0` secrets in git/logs/STATUS/chat
 - **Completed:**
-  - **Paddle Live E2E 100% Verified (`d3v-luflow`):** `$0.00` live Scale checkout (`pri_01m9921zs8yrg92tyd9c48p8z9`), all 4 webhooks (`subscription.created`, `subscription.activated`, `transaction.completed`, `subscription.updated`) `200 OK` with HMAC-SHA256 + Firestore `billing_events` idempotency, `POST /api/billing/portal` `200 OK`, `0` 4xx/5xx errors; subscription `sub_01m99804qwsfr343a2nqmbqcbs` verified scheduled-cancel (`2027-01-07`, `next_billed_at: null`); kept on `scale` until scheduled cancel per user instruction
-  - **Zendesk Marketplace Submission (Public `app_id: 1324967`):** Submitted `rubriccheck-qa-1.0.0.zip` (`0` errors / `0` warnings ZAT) under Partner Org `8639` with Global OAuth `zdg-rubriccheck-qa` (ID `3202`), categories (`WEM` + `Security, Risk and Compliance`), canonical `https://luflow.dev/rubriccheck/*` links, and `Free` + `Additional fees` pricing
-  - **Cloud Run Production (`rubriccheck-qa-00025-qbv`):** `ZENDESK_APP_ID=1324967,1320392` (dual RS256 `signedUrls` + primary `X-Zendesk-Marketplace-App-Id: 1324967`, `Name: RubricCheck QA`, `Org-Id: 8639`); `/health` `200 OK` (`paddleEnv: production`), `0` ERROR logs
-  - **Verification & Repo Hygiene:** `27/27` Vitest + `build` + `typecheck` green; `subscription.canceled` -> `free` handler verified
+  - **Red-Team Hardening Deployed (`rubriccheck-qa-00026-hes`, `v26`):** Closed SSRF redirect-chain + streaming OOM (`utils/ssrf.ts`), unsigned prod Zendesk webhook bypass (`401`), AI abuse (`MAX_RUBRIC_TOTAL_CHARS=12,000`, `max_output_tokens=2048`, untrusted transcript/filename isolation, PDF encryption/25-page/image-bomb guards), Auto-Redact fallback lock + 1-file text-PII isolation, Admin RBAC on CSV + Free Auto-Redact gate, atomic `maxRubrics` + failure quota refund, JWT `exp`/purpose checks, strict CORS, XFF anti-spoofing, log PII/URL scrubbing, and frontend timeouts/double-click guards
+  - **Regression Tests & Zero-Risk Rollout:** `33/33` Vitest (`5` shared + `28` backend) + `typecheck` + `build` + `0` leaks green; deployed `--no-traffic --tag=canary`, passed `16/16` live canary checks, promoted 100% traffic to `rubriccheck-qa-00026-hes`, verified live `d3v-luflow` Dashboard + Ticket #2 Sidebar + cached Re-scan (`0` quota, `0` 5xx/unexpected ERROR logs)
+  - **Zendesk Marketplace & Paddle Live E2E Verified:** `app_id: 1324967` submitted (`0` ZAT warnings/errors, Org `8639`, Global OAuth `zdg-rubriccheck-qa`); `$0` Scale E2E + 4 webhooks + Customer Portal + scheduled cancel (`2027-01-07`) 100% verified
 - **In Progress:** Zendesk Marketplace app review queue (`app_id: 1324967`)
 - **Blockers / Waiting on User:** Waiting for Zendesk Marketplace reviewer feedback / approval email
 - **Live Links & Artifacts:**
-  - Cloud Run Production: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00025-qbv`, `ZENDESK_APP_ID=1324967,1320392`)
+  - Cloud Run Production: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00026-hes`, `ZENDESK_APP_ID=1324967,1320392`)
   - Zendesk Marketplace Portal: `https://apps.zendesk.com/apps` (Org `8639`, Public App ID `1324967`, Global OAuth `zdg-rubriccheck-qa`)
   - Live Checkout (`luflow-pay`): `https://pay.luflow.dev/checkout/rubriccheck` | Product Site (`luflow-site`): `https://luflow.dev/rubriccheck/`
   - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck` (`main`)

@@ -98,18 +98,26 @@ export class ApiClient {
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 45_000);
     let res: Response;
     try {
       res = await fetch(path, {
         ...init,
+        signal: init.signal ?? controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
           ...(init.headers ?? {}),
         },
       });
-    } catch {
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        throw new Error('Request timed out. Please try again.');
+      }
       throw new Error('Unable to reach the service right now. Please check your connection and try again.');
+    } finally {
+      window.clearTimeout(timer);
     }
 
     if (!res.ok) {
@@ -237,13 +245,21 @@ export class ApiClient {
   }
 
   async downloadCsv(): Promise<string> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 30_000);
     let res: Response;
     try {
       res = await fetch('/api/dashboard/export.csv', {
+        signal: controller.signal,
         headers: { Authorization: `Bearer ${this.token}` },
       });
-    } catch {
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        throw new Error('CSV export timed out. Please try again.');
+      }
       throw new Error('Unable to reach the service right now. Please try again.');
+    } finally {
+      window.clearTimeout(timer);
     }
     if (!res.ok) {
       const err = (await res.json().catch(() => ({}))) as { error?: string };

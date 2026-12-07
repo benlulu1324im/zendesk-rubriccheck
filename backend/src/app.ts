@@ -10,7 +10,11 @@ import {
 } from '@rubriccheck/shared';
 import { z } from 'zod';
 import type { AppConfig } from './config.js';
-import type { Repository, TenantRecord } from './db/repository.js';
+import {
+  RubricLimitExceededError,
+  type Repository,
+  type TenantRecord,
+} from './db/repository.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
 import { EvaluationOrchestrator, QuotaExceededError } from './services/evaluationOrchestrator.js';
 import {
@@ -36,13 +40,21 @@ import {
 } from './utils/errorSanitizer.js';
 import {
   MAX_MANUAL_ATTACHMENT_BYTES,
+  MAX_MANUAL_TOTAL_BYTES,
   SUPPORTED_MANUAL_MEDIA_MIMES,
   decodeBase64Payload,
-  hasValidMediaMagicBytes,
+  inspectMediaSafety,
   normalizeMimeType,
 } from './utils/media.js';
 
+const SAFE_DOC_ID_REGEX = /^[A-Za-z0-9_-]{1,128}$/;
+const NUMERIC_TICKET_ID_REGEX = /^\d{1,20}$/;
+const MAX_API_BODY_BYTES = 1 * 1024 * 1024; // 1 MB for standard JSON/webhook routes
+const MAX_SIMULATE_BODY_BYTES = 22 * 1024 * 1024; // 22 MB JSON (~15 MB decoded media ceiling)
+const MAX_BASE64_PER_FILE_CHARS = Math.ceil((MAX_MANUAL_ATTACHMENT_BYTES * 4) / 3) + 1024;
+
 export interface SessionClaims extends Record<string, unknown> {
+  purpose?: 'session';
   tenantId: string;
   subdomain: string;
   userId: string;
@@ -82,11 +94,11 @@ const SimulateRequestSchema = z
     attachments: z
       .array(
         z.object({
-          attachmentId: z.string().min(1),
-          commentId: z.string().default('1001'),
+          attachmentId: z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9_.-]+$/),
+          commentId: z.string().trim().max(32).default('1001'),
           filename: z.string().min(1).max(200),
           mimeType: z.string().default('image/png'),
-          base64Data: z.string().optional(),
+          base64Data: z.string().max(MAX_BASE64_PER_FILE_CHARS).optional(),
         }),
       )
       .max(4)
@@ -134,12 +146,74 @@ export function createApp(deps: AppDependencies) {
     }
   });
 
+  // Reject oversized request bodies BEFORE JSON parsing to prevent OOM / heap-exhaustion DoS
+  app.use('*', async (c, next) => {
+    const method = c.req.method.toUpperCase();
+    if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
+      const limit =
+        c.req.path === '/api/tickets/simulate' ? MAX_SIMULATE_BODY_BYTES : MAX_API_BODY_BYTES;
+      const cl = Number.parseInt(c.req.header('content-length') ?? '', 10);
+      if (Number.isFinite(cl) && cl > limit) {
+        return c.json(
+          {
+            error:
+              c.req.path === '/api/tickets/simulate'
+                ? 'Request exceeds the 15 MB combined attachment upload limit.'
+                : 'Request payload too large.',
+            code: 'PAYLOAD_TOO_LARGE',
+          },
+          413,
+        );
+      }
+    }
+    await next();
+  });
+
+  // Strict CORS allowlist (never blindly reflects arbitrary third-party origins)
+  let allowedFrontendOrigin = '';
+  try {
+    allowedFrontendOrigin = new URL(config.frontendUrl).origin;
+  } catch {
+    allowedFrontendOrigin = '';
+  }
+
   app.use(
     '/api/*',
     cors({
-      origin: (origin) => origin || '*',
+      origin: (origin) => {
+        if (!origin) return allowedFrontendOrigin || '*';
+        if (allowedFrontendOrigin && origin === allowedFrontendOrigin) return origin;
+        if (/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.zendesk\.com$/i.test(origin)) {
+          return origin;
+        }
+        if (
+          config.nodeEnv !== 'production' &&
+          /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+        ) {
+          return origin;
+        }
+        return '';
+      },
       allowHeaders: ['Content-Type', 'Authorization'],
       allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    }),
+  );
+
+  // Per-IP rate limiter on auth/OAuth entrypoints
+  app.use(
+    '/oauth/*',
+    createRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 60,
+      keyPrefix: 'oauth',
+    }),
+  );
+  app.use(
+    '/zaf/*',
+    createRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 120,
+      keyPrefix: 'zaf',
     }),
   );
 
@@ -205,8 +279,19 @@ export function createApp(deps: AppDependencies) {
     if (!token) return null;
     try {
       const claims = verifyHs256Jwt<SessionClaims>(token, config.sessionSecret);
+      // Prevent JWT purpose-confusion (e.g. OAuth state JWTs signed with same secret)
+      if (claims.purpose !== undefined && claims.purpose !== 'session') return null;
+      if (typeof claims.tenantId !== 'string' || !SAFE_DOC_ID_REGEX.test(claims.tenantId)) {
+        return null;
+      }
       const tenant = await repo.getTenantById(claims.tenantId);
       if (!tenant) return null;
+      if (
+        typeof claims.subdomain !== 'string' ||
+        claims.subdomain.trim().toLowerCase() !== tenant.zendeskSubdomain
+      ) {
+        return null;
+      }
       return { claims, tenant };
     } catch {
       return null;
@@ -233,6 +318,7 @@ export function createApp(deps: AppDependencies) {
         (verified.name && verified.name !== 'Zendesk Agent' ? verified.name : 'Zendesk Agent');
       const sessionToken = signHs256Jwt<SessionClaims>(
         {
+          purpose: 'session',
           tenantId: tenant.id,
           subdomain: tenant.zendeskSubdomain,
           userId: verified.userId,
@@ -248,11 +334,16 @@ export function createApp(deps: AppDependencies) {
         embed: '1',
         subdomain: tenant.zendeskSubdomain,
       });
-      const origin = incomingQuery.get('origin');
+      const rawOrigin = incomingQuery.get('origin');
+      const expectedOrigin = `https://${tenant.zendeskSubdomain}.zendesk.com`;
       const appGuid = incomingQuery.get('app_guid');
       const colorScheme = incomingQuery.get('colorScheme');
-      if (origin) redirectParams.set('origin', origin);
-      if (appGuid) redirectParams.set('app_guid', appGuid);
+      if (rawOrigin && rawOrigin.trim().toLowerCase() === expectedOrigin) {
+        redirectParams.set('origin', expectedOrigin);
+      }
+      if (appGuid && /^[A-Za-z0-9_-]{1,80}$/.test(appGuid)) {
+        redirectParams.set('app_guid', appGuid);
+      }
       if (colorScheme === 'dark' || colorScheme === 'light') {
         redirectParams.set('colorScheme', colorScheme);
       }
@@ -287,6 +378,7 @@ export function createApp(deps: AppDependencies) {
     const userRole: 'admin' | 'agent' = body.userRole === 'agent' ? 'agent' : 'admin';
     const token = signHs256Jwt<SessionClaims>(
       {
+        purpose: 'session',
         tenantId: tenant.id,
         subdomain: tenant.zendeskSubdomain,
         userId: userRole === 'agent' ? 'dev_agent_1' : 'dev_admin_1',
@@ -365,12 +457,13 @@ export function createApp(deps: AppDependencies) {
         webhookNote = 'connected (webhook setup pending)';
       }
 
+      const postMessageTarget = allowedFrontendOrigin || '*';
       return c.html(
         `<!doctype html><html><body style="font-family:system-ui;padding:32px;max-width:480px;margin:auto">
           <h2>RubricCheck QA by Lu Flow — Connected</h2>
-          <p>Subdomain <strong>${verifiedState.subdomain}.zendesk.com</strong> authorized (${webhookNote}).</p>
+          <p>Subdomain <strong>${cleanSubdomain}.zendesk.com</strong> authorized (${webhookNote}).</p>
           <p>You can close this window and return to Zendesk.</p>
-          <script>if (window.opener) { window.opener.postMessage({ type: 'rubriccheck_oauth_done' }, '*'); }</script>
+          <script>if (window.opener) { window.opener.postMessage({ type: 'rubriccheck_oauth_done' }, ${JSON.stringify(postMessageTarget)}); }</script>
         </body></html>`,
       );
     } catch (err) {
@@ -401,6 +494,9 @@ export function createApp(deps: AppDependencies) {
   app.get('/api/dashboard/export.csv', async (c) => {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+    if (!isAdmin(auth.claims)) {
+      return c.json({ error: 'Admin permissions are required to export workspace CSV reports.' }, 403);
+    }
     if (!PLAN_CATALOG[auth.tenant.planTier].csvExport) {
       return c.json({ error: 'CSV export requires Growth or Scale plan' }, 403);
     }
@@ -471,14 +567,7 @@ export function createApp(deps: AppDependencies) {
     if (!isAdmin(auth.claims)) {
       return c.json({ error: 'Admin permissions are required to manage rubrics.' }, 403);
     }
-    const existing = await repo.listRubrics(auth.tenant.id);
     const limits = PLAN_CATALOG[auth.tenant.planTier];
-    if (existing.length >= limits.maxRubrics) {
-      return c.json(
-        { error: `Your ${limits.name} plan allows up to ${limits.maxRubrics} rubric(s). Upgrade to add more.` },
-        403,
-      );
-    }
     const parsed = RubricInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
       return c.json({ error: 'Invalid rubric payload', details: parsed.error.flatten() }, 400);
@@ -491,6 +580,12 @@ export function createApp(deps: AppDependencies) {
         403,
       );
     }
+    if (!limits.autoRedact && parsed.data.piiConfig.autoRedactEnabled) {
+      return c.json(
+        { error: 'Automatic PII redaction requires the Growth or Scale plan.' },
+        403,
+      );
+    }
     if (
       !limits.multiBrand &&
       (parsed.data.brandIds.length > 0 || parsed.data.groupIds.length > 0)
@@ -500,8 +595,20 @@ export function createApp(deps: AppDependencies) {
         403,
       );
     }
-    const created = await repo.createRubric(auth.tenant.id, parsed.data);
-    return c.json({ rubric: created }, 201);
+    try {
+      const created = await repo.createRubric(auth.tenant.id, parsed.data, {
+        maxRubrics: limits.maxRubrics,
+      });
+      return c.json({ rubric: created }, 201);
+    } catch (err) {
+      if (err instanceof RubricLimitExceededError) {
+        return c.json(
+          { error: `Your ${limits.name} plan allows up to ${limits.maxRubrics} rubric(s). Upgrade to add more.` },
+          403,
+        );
+      }
+      throw err;
+    }
   });
 
   app.put('/api/rubrics/:id', async (c) => {
@@ -509,6 +616,10 @@ export function createApp(deps: AppDependencies) {
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
     if (!isAdmin(auth.claims)) {
       return c.json({ error: 'Admin permissions are required to manage rubrics.' }, 403);
+    }
+    const rubricId = c.req.param('id');
+    if (!SAFE_DOC_ID_REGEX.test(rubricId)) {
+      return c.json({ error: 'Invalid rubric ID' }, 400);
     }
     const parsed = RubricInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
@@ -521,6 +632,12 @@ export function createApp(deps: AppDependencies) {
         403,
       );
     }
+    if (!limits.autoRedact && parsed.data.piiConfig.autoRedactEnabled) {
+      return c.json(
+        { error: 'Automatic PII redaction requires the Growth or Scale plan.' },
+        403,
+      );
+    }
     if (
       !limits.multiBrand &&
       (parsed.data.brandIds.length > 0 || parsed.data.groupIds.length > 0)
@@ -530,7 +647,7 @@ export function createApp(deps: AppDependencies) {
         403,
       );
     }
-    const updated = await repo.updateRubric(auth.tenant.id, c.req.param('id'), parsed.data);
+    const updated = await repo.updateRubric(auth.tenant.id, rubricId, parsed.data);
     if (!updated) return c.json({ error: 'Rubric not found' }, 404);
     return c.json({ rubric: updated });
   });
@@ -541,7 +658,11 @@ export function createApp(deps: AppDependencies) {
     if (!isAdmin(auth.claims)) {
       return c.json({ error: 'Admin permissions are required to manage rubrics.' }, 403);
     }
-    const ok = await repo.deleteRubric(auth.tenant.id, c.req.param('id'));
+    const rubricId = c.req.param('id');
+    if (!SAFE_DOC_ID_REGEX.test(rubricId)) {
+      return c.json({ error: 'Invalid rubric ID' }, 400);
+    }
+    const ok = await repo.deleteRubric(auth.tenant.id, rubricId);
     if (!ok) return c.json({ error: 'Cannot delete the only active rubric' }, 400);
     return c.json({ deleted: true });
   });
@@ -551,6 +672,9 @@ export function createApp(deps: AppDependencies) {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
     const ticketId = c.req.param('ticketId');
+    if (!SAFE_DOC_ID_REGEX.test(ticketId)) {
+      return c.json({ error: 'Invalid ticket ID' }, 400);
+    }
     const [evaluation, piiFindings] = await Promise.all([
       repo.getLatestEvaluationForTicket(auth.tenant.id, ticketId),
       repo.listPiiFindingsForTicket(auth.tenant.id, ticketId),
@@ -570,7 +694,13 @@ export function createApp(deps: AppDependencies) {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
     const ticketId = c.req.param('ticketId');
+    if (!NUMERIC_TICKET_ID_REGEX.test(ticketId)) {
+      return c.json({ error: 'Valid numeric Zendesk ticket ID is required' }, 400);
+    }
     const body = (await c.req.json().catch(() => ({}))) as { rubricId?: string };
+    if (body.rubricId && !SAFE_DOC_ID_REGEX.test(body.rubricId)) {
+      return c.json({ error: 'Invalid rubric ID' }, 400);
+    }
 
     try {
       if (auth.tenant.oauthConnected) {
@@ -619,6 +749,7 @@ export function createApp(deps: AppDependencies) {
 
     try {
       const attachments: InMemoryAttachment[] = [];
+      let totalAttachmentBytes = 0;
       for (const a of parsed.data.attachments) {
         const mime = normalizeMimeType(a.mimeType);
         if (!SUPPORTED_MANUAL_MEDIA_MIMES.has(mime)) {
@@ -643,6 +774,14 @@ export function createApp(deps: AppDependencies) {
           );
         }
 
+        if (bytes.byteLength === 0) {
+          throw new AppUserError(
+            400,
+            'Attached file appears empty. Please re-upload the image or PDF and try again.',
+            'EMPTY_ATTACHMENT',
+          );
+        }
+
         if (bytes.byteLength > MAX_MANUAL_ATTACHMENT_BYTES) {
           throw new AppUserError(
             413,
@@ -651,12 +790,20 @@ export function createApp(deps: AppDependencies) {
           );
         }
 
-        if (config.geminiApiKey && !hasValidMediaMagicBytes(bytes, mime)) {
+        totalAttachmentBytes += bytes.byteLength;
+        if (totalAttachmentBytes > MAX_MANUAL_TOTAL_BYTES) {
           throw new AppUserError(
-            400,
-            'Attached file could not be read as a valid image or PDF. Please check the file and try again.',
-            'INVALID_ATTACHMENT',
+            413,
+            'Combined attachments exceed the 15 MB scan limit. Please upload fewer or smaller files.',
+            'TOTAL_ATTACHMENTS_TOO_LARGE',
           );
+        }
+
+        if (config.geminiApiKey) {
+          const safety = inspectMediaSafety(bytes, mime);
+          if (!safety.ok) {
+            throw new AppUserError(400, safety.message, safety.code);
+          }
         }
 
         attachments.push({
@@ -667,6 +814,13 @@ export function createApp(deps: AppDependencies) {
           mimeType: mime,
           bytes,
         });
+      }
+
+      if (parsed.data.ticketId && !SAFE_DOC_ID_REGEX.test(parsed.data.ticketId)) {
+        throw new AppUserError(400, 'Ticket ID may only contain letters, numbers, underscores, or hyphens.', 'INVALID_TICKET_ID');
+      }
+      if (parsed.data.rubricId && !SAFE_DOC_ID_REGEX.test(parsed.data.rubricId)) {
+        throw new AppUserError(400, 'Invalid rubric ID.', 'INVALID_RUBRIC_ID');
       }
 
       const ticketId =
@@ -711,7 +865,11 @@ export function createApp(deps: AppDependencies) {
   app.post('/api/pii/:findingId/redact', async (c) => {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
-    const finding = await repo.getPiiFindingById(auth.tenant.id, c.req.param('findingId'));
+    const findingId = c.req.param('findingId');
+    if (!SAFE_DOC_ID_REGEX.test(findingId)) {
+      return c.json({ error: 'Invalid PII finding ID' }, 400);
+    }
+    const finding = await repo.getPiiFindingById(auth.tenant.id, findingId);
     if (!finding) return c.json({ error: 'PII finding not found' }, 404);
     if (finding.status === 'redacted') {
       return c.json({ finding, alreadyRedacted: true });
@@ -784,9 +942,13 @@ export function createApp(deps: AppDependencies) {
   app.post('/api/pii/:findingId/dismiss', async (c) => {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+    const findingId = c.req.param('findingId');
+    if (!SAFE_DOC_ID_REGEX.test(findingId)) {
+      return c.json({ error: 'Invalid PII finding ID' }, 400);
+    }
     const updated = await repo.markPiiFindingStatus(
       auth.tenant.id,
-      c.req.param('findingId'),
+      findingId,
       'dismissed',
       auth.claims.userName,
     );
@@ -847,8 +1009,9 @@ export function createApp(deps: AppDependencies) {
     }
   });
 
-  // Deduplicate rapid concurrent Zendesk event bursts per (tenantId:ticketId)
+  // Deduplicate rapid concurrent Zendesk event bursts per (tenantId:ticketId) and duplicate webhook invocations
   const inflightTicketScans = new Map<string, Promise<unknown>>();
+  const recentZendeskInvocations = new Map<string, number>();
 
   /**
    * Zendesk Event Webhook Receiver:
@@ -878,6 +1041,26 @@ export function createApp(deps: AppDependencies) {
       if (!valid) {
         return c.json({ error: 'Invalid Zendesk webhook signature' }, 401);
       }
+    } else if (config.nodeEnv === 'production' || !config.zendeskDevMode) {
+      // Fail-closed: NEVER accept unsigned Zendesk webhooks when signing secret is not provisioned
+      return c.json({ error: 'Webhook signing secret not configured for tenant' }, 401);
+    }
+
+    // Idempotency guard for Zendesk retry deliveries carrying the same invocation ID
+    const invocationId = (c.req.header('x-zendesk-webhook-invocation-id') ?? '').trim();
+    if (invocationId) {
+      const now = Date.now();
+      const dedupKey = `${tenant.id}:${invocationId}`;
+      const seenUntil = recentZendeskInvocations.get(dedupKey);
+      if (seenUntil && seenUntil > now) {
+        return c.json({ ok: true, duplicate: true });
+      }
+      if (recentZendeskInvocations.size >= 10_000) {
+        for (const [k, exp] of recentZendeskInvocations.entries()) {
+          if (exp <= now) recentZendeskInvocations.delete(k);
+        }
+      }
+      recentZendeskInvocations.set(dedupKey, now + 10 * 60 * 1000);
     }
 
     let payload: {
@@ -909,7 +1092,9 @@ export function createApp(deps: AppDependencies) {
       : payload.detail?.ticket_id
         ? String(payload.detail.ticket_id)
         : subjectTicketId;
-    if (!ticketId) return c.json({ ok: true, ignored: true });
+    if (!ticketId || !NUMERIC_TICKET_ID_REGEX.test(ticketId)) {
+      return c.json({ ok: true, ignored: true });
+    }
 
     // Never loop on RubricCheck's own internal PII warning / redaction audit notes
     const commentBody = payload.event?.comment?.body ?? payload.detail?.comment?.body ?? '';
@@ -996,7 +1181,14 @@ export function createApp(deps: AppDependencies) {
           );
           return null;
         }
-        console.error(`[webhook] Evaluation failed for ${subdomain}#${ticketId}:`, err);
+        logStructuredError({
+          requestId: generateRequestId(),
+          route: '/webhooks/zendesk',
+          status: 500,
+          err,
+          tenantSubdomain: subdomain,
+          extra: { ticketId },
+        });
         return null;
       })
       .finally(() => {

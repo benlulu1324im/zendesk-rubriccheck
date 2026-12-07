@@ -52,6 +52,7 @@ export function TicketSidebar({
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [busyFindingId, setBusyFindingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const scanInFlightRef = useRef(false);
 
   const syncHeight = useCallback(() => {
     if (!onResize) return;
@@ -134,6 +135,8 @@ export function TicketSidebar({
   }, [api, ticketId]);
 
   async function handleScan(mode: 'live' | 'demo-pii' | 'demo-clean' = 'live') {
+    if (scanInFlightRef.current) return;
+    scanInFlightRef.current = true;
     setScanning(true);
     setError(null);
     const isZendeskTicket = /^\d+$/.test(ticketId);
@@ -185,6 +188,7 @@ export function TicketSidebar({
     } catch (err) {
       setError((err as Error).message);
     } finally {
+      scanInFlightRef.current = false;
       setScanning(false);
     }
   }

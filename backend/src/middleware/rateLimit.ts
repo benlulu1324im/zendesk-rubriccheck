@@ -12,28 +12,59 @@ export interface RateLimitOptions {
   extractScopeKey?: (c: Context) => string | null;
 }
 
+const MAX_RATE_BUCKETS = 20_000;
+
+/**
+ * Extracts client IP safely behind Google Cloud Run / GFE.
+ * Cloud Run appends the verified peer IP to the RIGHT of X-Forwarded-For, so reading the
+ * right-most non-empty hop prevents attackers from bypassing per-IP rate limits by spoofing
+ * a random left-hand X-Forwarded-For value.
+ */
 export function extractClientIp(c: Context): string {
   const xff = c.req.header('x-forwarded-for');
   if (xff) {
-    const first = xff.split(',')[0]?.trim();
-    if (first) return first;
+    const parts = xff
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const rightmost = parts[parts.length - 1];
+    if (rightmost) return rightmost.slice(0, 64);
   }
   const realIp = c.req.header('x-real-ip')?.trim();
-  if (realIp) return realIp;
+  if (realIp) return realIp.slice(0, 64);
   return 'local';
 }
 
 /**
  * Dual-key fixed-window rate limiter enforcing both per-IP and per-tenant/subdomain caps
- * to protect /api/* and /webhooks/* against webhook loops and traffic bursts.
+ * to protect /api/*, /oauth/*, /zaf/*, and /webhooks/* against storms and memory exhaustion.
  */
 export function createRateLimiter(options: RateLimitOptions): MiddlewareHandler {
   const buckets = new Map<string, RateBucket>();
   let opsSincePrune = 0;
 
+  function pruneExpired(now: number): void {
+    for (const [k, b] of buckets.entries()) {
+      if (now >= b.resetAt) buckets.delete(k);
+    }
+    // Hard memory cap: evict oldest entries if flooded by unique IPs within a single window
+    if (buckets.size > MAX_RATE_BUCKETS) {
+      const excess = buckets.size - MAX_RATE_BUCKETS;
+      let removed = 0;
+      for (const k of buckets.keys()) {
+        buckets.delete(k);
+        removed += 1;
+        if (removed >= excess) break;
+      }
+    }
+  }
+
   function consumeKey(key: string, now: number): { allowed: boolean; retryAfterSec: number; remaining: number } {
     let bucket = buckets.get(key);
     if (!bucket || now >= bucket.resetAt) {
+      if (buckets.size >= MAX_RATE_BUCKETS) {
+        pruneExpired(now);
+      }
       bucket = { count: 0, resetAt: now + options.windowMs };
       buckets.set(key, bucket);
     }
@@ -52,9 +83,7 @@ export function createRateLimiter(options: RateLimitOptions): MiddlewareHandler 
     opsSincePrune += 1;
     if (opsSincePrune >= 500) {
       opsSincePrune = 0;
-      for (const [k, b] of buckets.entries()) {
-        if (now >= b.resetAt) buckets.delete(k);
-      }
+      pruneExpired(now);
     }
 
     const ip = extractClientIp(c);

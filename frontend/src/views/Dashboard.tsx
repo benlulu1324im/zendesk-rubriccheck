@@ -103,8 +103,11 @@ export function Dashboard({
   const [showAutoRedactConfirm, setShowAutoRedactConfirm] = useState(false);
   const [ackIrreversibleChecked, setAckIrreversibleChecked] = useState(false);
 
-  // Billing state
+  // Billing & export busy guards
   const [annualBilling, setAnnualBilling] = useState(true);
+  const [exportingCsv, setExportingCsv] = useState(false);
+  const [openingPortal, setOpeningPortal] = useState(false);
+  const checkoutFocusCleanupRef = useRef<(() => void) | null>(null);
 
   // Manual Scan state (clean by default — zero developer mock values)
   const [simTicketId, setSimTicketId] = useState('');
@@ -203,10 +206,14 @@ export function Dashboard({
 
   useEffect(() => {
     void refreshAll();
+    return () => {
+      checkoutFocusCleanupRef.current?.();
+      checkoutFocusCleanupRef.current = null;
+    };
   }, []);
 
   const currentPlanDef = overview ? PLAN_CATALOG[overview.tenant.planTier] : PLAN_CATALOG.free;
-  const isAdmin = overview?.currentUser ? overview.currentUser.role === 'admin' : true;
+  const isAdmin = overview?.currentUser?.role === 'admin';
   const canManageBilling = billing?.canManageBilling ?? isAdmin;
   const isAttachmentOnlyInput = Boolean(simFile && simTranscript.trim().length === 0);
   const quotaPct = overview
@@ -261,11 +268,17 @@ export function Dashboard({
   }
 
   async function handleExportCsv() {
+    if (exportingCsv) return;
+    if (!isAdmin) {
+      onNotify('Admin permissions are required to export workspace CSV reports');
+      return;
+    }
     if (!currentPlanDef.csvExport) {
       onTabChange('billing');
       onNotify('CSV export is available on Growth and Scale plans');
       return;
     }
+    setExportingCsv(true);
     try {
       const csv = await api.downloadCsv();
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -278,6 +291,8 @@ export function Dashboard({
       onNotify('CSV report downloaded');
     } catch (err) {
       onNotify((err as Error).message);
+    } finally {
+      setExportingCsv(false);
     }
   }
 
@@ -466,13 +481,19 @@ export function Dashboard({
       target.searchParams.set('theme', colorScheme);
       window.open(target.toString(), '_blank', 'noopener,noreferrer');
       onNotify('Opening secure checkout in a new tab…');
+      checkoutFocusCleanupRef.current?.();
+      let focusTimerId = 0;
       const onReturnFocus = () => {
         window.removeEventListener('focus', onReturnFocus);
-        window.setTimeout(() => {
+        focusTimerId = window.setTimeout(() => {
           void refreshAll();
         }, 1200);
       };
       window.addEventListener('focus', onReturnFocus);
+      checkoutFocusCleanupRef.current = () => {
+        window.removeEventListener('focus', onReturnFocus);
+        window.clearTimeout(focusTimerId);
+      };
       return;
     }
 
@@ -517,11 +538,15 @@ export function Dashboard({
   }
 
   async function openCustomerPortal() {
+    if (openingPortal) return;
+    setOpeningPortal(true);
     try {
       const { url } = await api.createPortalSession();
       window.open(url, '_blank', 'noopener,noreferrer');
     } catch (err) {
       onNotify((err as Error).message);
+    } finally {
+      setOpeningPortal(false);
     }
   }
 
@@ -533,7 +558,7 @@ export function Dashboard({
       );
       return;
     }
-    const id = `crit_${Date.now().toString(36)}`;
+    const id = `crit_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const next: RubricCriterion =
       kind === 'score'
         ? {
@@ -655,19 +680,22 @@ export function Dashboard({
                 <>
                   <div className="page-head">
                     <h1 className="page-title">Overview</h1>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => void handleExportCsv()}
-                    >
-                      {currentPlanDef.csvExport ? (
-                        <DownloadIcon size={13} />
-                      ) : (
-                        <LockIcon size={12} />
-                      )}
-                      <span>Export CSV</span>
-                      {!currentPlanDef.csvExport && <span className="badge badge-tier">Growth</span>}
-                    </button>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={exportingCsv}
+                        onClick={() => void handleExportCsv()}
+                      >
+                        {currentPlanDef.csvExport ? (
+                          <DownloadIcon size={13} />
+                        ) : (
+                          <LockIcon size={12} />
+                        )}
+                        <span>{exportingCsv ? 'Exporting…' : 'Export CSV'}</span>
+                        {!currentPlanDef.csvExport && <span className="badge badge-tier">Growth</span>}
+                      </button>
+                    )}
                   </div>
 
                   {/* 4-column KPI Band */}
@@ -1065,6 +1093,7 @@ export function Dashboard({
                           <input
                             id="rubric-name"
                             className="input"
+                            maxLength={80}
                             disabled={!isAdmin}
                             value={draft.name}
                             onChange={(e) => setDraft({ ...draft, name: e.target.value })}
@@ -1172,6 +1201,7 @@ export function Dashboard({
                                       <label>Label</label>
                                       <input
                                         className="input"
+                                        maxLength={80}
                                         disabled={!isAdmin}
                                         value={c.label}
                                         onChange={(e) => {
@@ -1221,6 +1251,7 @@ export function Dashboard({
                                     <label>Evaluation instruction</label>
                                     <textarea
                                       className="textarea"
+                                      maxLength={600}
                                       disabled={!isAdmin}
                                       value={c.instructions}
                                       onChange={(e) => {
@@ -1759,6 +1790,7 @@ export function Dashboard({
                         <textarea
                           id="sim-transcript"
                           className="textarea"
+                          maxLength={50000}
                           style={{ minHeight: 112 }}
                           placeholder="Paste a customer/agent conversation to score against your active rubric…"
                           value={simTranscript}
@@ -2179,9 +2211,10 @@ export function Dashboard({
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
+                            disabled={openingPortal}
                             onClick={() => void openCustomerPortal()}
                           >
-                            Manage subscription
+                            {openingPortal ? 'Opening…' : 'Manage subscription'}
                             <ExternalIcon size={12} />
                           </button>
                         )}

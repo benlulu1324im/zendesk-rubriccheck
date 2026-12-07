@@ -233,28 +233,81 @@ export const RubricCriterionSchema = z.discriminatedUnion('kind', [
 ]);
 export type RubricCriterion = z.infer<typeof RubricCriterionSchema>;
 
+export const MAX_RUBRIC_TOTAL_CHARS = 12_000;
+
+const ZENDESK_TAG_REGEX = /^[A-Za-z0-9_.-]+$/;
+
+export function computeRubricTextLength(input: {
+  name?: string;
+  description?: string;
+  criteria?: Array<{
+    label?: string;
+    instructions?: string;
+    levels?: string[];
+    trueDescription?: string;
+    falseDescription?: string;
+  }>;
+}): number {
+  let total = (input.name?.length ?? 0) + (input.description?.length ?? 0);
+  for (const c of input.criteria ?? []) {
+    total += (c.label?.length ?? 0) + (c.instructions?.length ?? 0);
+    if (Array.isArray(c.levels)) {
+      for (const lv of c.levels) total += lv.length;
+    }
+    total += (c.trueDescription?.length ?? 0) + (c.falseDescription?.length ?? 0);
+  }
+  return total;
+}
+
 export const AutoTagConfigSchema = z.object({
   writeTagsToZendesk: z.boolean().default(true),
   addInternalNoteOnPii: z.boolean().default(true),
-  passTag: z.string().min(1).max(40).default('rc_qa_pass'),
-  reviewTag: z.string().min(1).max(40).default('rc_qa_review'),
-  piiTag: z.string().min(1).max(40).default('rc_pii_exposed'),
-  redactedTag: z.string().min(1).max(40).default('rc_pii_redacted'),
+  passTag: z.string().trim().min(1).max(40).regex(ZENDESK_TAG_REGEX, 'Tag may only contain letters, numbers, underscores, hyphens, or dots').default('rc_qa_pass'),
+  reviewTag: z.string().trim().min(1).max(40).regex(ZENDESK_TAG_REGEX, 'Tag may only contain letters, numbers, underscores, hyphens, or dots').default('rc_qa_review'),
+  piiTag: z.string().trim().min(1).max(40).regex(ZENDESK_TAG_REGEX, 'Tag may only contain letters, numbers, underscores, hyphens, or dots').default('rc_pii_exposed'),
+  redactedTag: z.string().trim().min(1).max(40).regex(ZENDESK_TAG_REGEX, 'Tag may only contain letters, numbers, underscores, hyphens, or dots').default('rc_pii_redacted'),
 });
 export type AutoTagConfig = z.infer<typeof AutoTagConfigSchema>;
 
-export const RubricInputSchema = z.object({
-  name: z.string().min(2).max(80),
-  description: z.string().max(300).default(''),
-  isDefault: z.boolean().default(false),
-  brandIds: z.array(z.string().trim().min(1).max(32)).max(50).default([]),
-  groupIds: z.array(z.string().trim().min(1).max(32)).max(50).default([]),
-  excludeTags: z.array(z.string().trim().min(1).max(64)).max(50).default([]),
-  passScoreThreshold: z.number().min(0).max(100).default(75),
-  criteria: z.array(RubricCriterionSchema).min(1).max(50),
-  piiConfig: PiiConfigSchema,
-  autoTagConfig: AutoTagConfigSchema,
-});
+export const RubricInputSchema = z
+  .object({
+    name: z.string().trim().min(2).max(80),
+    description: z.string().trim().max(300).default(''),
+    isDefault: z.boolean().default(false),
+    brandIds: z.array(z.string().trim().min(1).max(32).regex(/^[A-Za-z0-9_-]+$/)).max(50).default([]),
+    groupIds: z.array(z.string().trim().min(1).max(32).regex(/^[A-Za-z0-9_-]+$/)).max(50).default([]),
+    excludeTags: z
+      .array(z.string().trim().min(1).max(64).regex(ZENDESK_TAG_REGEX, 'Exclude tags must be valid Zendesk tags'))
+      .max(50)
+      .default([]),
+    passScoreThreshold: z.number().min(0).max(100).default(75),
+    criteria: z.array(RubricCriterionSchema).min(1).max(50),
+    piiConfig: PiiConfigSchema,
+    autoTagConfig: AutoTagConfigSchema,
+  })
+  .superRefine((data, ctx) => {
+    const seenIds = new Set<string>();
+    for (let i = 0; i < data.criteria.length; i++) {
+      const id = data.criteria[i].id;
+      if (seenIds.has(id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate criterion ID "${id}" is not allowed.`,
+          path: ['criteria', i, 'id'],
+        });
+      }
+      seenIds.add(id);
+    }
+
+    const totalChars = computeRubricTextLength(data);
+    if (totalChars > MAX_RUBRIC_TOTAL_CHARS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Total rubric instruction text (${totalChars.toLocaleString()} chars) exceeds the ${MAX_RUBRIC_TOTAL_CHARS.toLocaleString()}-character limit.`,
+        path: ['criteria'],
+      });
+    }
+  });
 export type RubricInput = z.infer<typeof RubricInputSchema>;
 
 export interface RubricRecord extends RubricInput {

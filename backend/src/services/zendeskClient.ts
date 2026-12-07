@@ -3,6 +3,12 @@ import { isValidZendeskSubdomain } from '@rubriccheck/shared';
 import type { AppConfig } from '../config.js';
 import type { Repository, TenantRecord } from '../db/repository.js';
 import { decryptSecret, encryptSecret } from '../utils/crypto.js';
+import { scrubSensitiveLogText } from '../utils/errorSanitizer.js';
+import {
+  assertSafeAttachmentUrl,
+  isZendeskFirstPartyHost,
+  readResponseWithByteLimit,
+} from '../utils/ssrf.js';
 import type { InMemoryAttachment } from './geminiDecision.js';
 
 export interface ZendeskTicketBundle {
@@ -29,8 +35,9 @@ const SUPPORTED_MEDIA_MIMES = new Set([
 
 const MAX_ATTACHMENTS_PER_TICKET = 6;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
-const MAX_PDF_BYTES = 25 * 1024 * 1024;
-const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+const MAX_PDF_BYTES = 15 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 25 * 1024 * 1024;
+const MAX_ATTACHMENT_REDIRECT_HOPS = 5;
 const ACCESS_TOKEN_REFRESH_BUFFER_MS = 120_000;
 const DISTRIBUTED_LOCK_TTL_MS = 20_000;
 const DISTRIBUTED_LOCK_MAX_WAIT_ATTEMPTS = 25;
@@ -328,6 +335,8 @@ export class ZendeskClient {
     const url = path.startsWith('http')
       ? path
       : `https://${tenant.zendeskSubdomain}.zendesk.com${path}`;
+    const method = (init.method ?? 'GET').toUpperCase();
+    const isIdempotentRead = method === 'GET' || method === 'HEAD';
 
     const executeRequest = (token: string) => {
       const baseHeaders: Record<string, string> = {
@@ -347,18 +356,35 @@ export class ZendeskClient {
       });
     };
 
-    const token = await this.getValidAccessToken(tenant);
+    let token = await this.getValidAccessToken(tenant);
     const expiresBeforeCall = tenant.oauthExpiresAt;
-    const res = await executeRequest(token);
+    let res = await executeRequest(token);
 
     // Zendesk 2026 compliance: if an access token was invalidated/expired early (401),
     // atomically rotate via refresh_token once and retry transparently.
     if (res.status === 401 && tenant.oauthRefreshTokenEnc) {
-      const refreshedToken = await this.getValidAccessToken(tenant, {
+      token = await this.getValidAccessToken(tenant, {
         forceRefresh: true,
         staleExpiresAtIso: expiresBeforeCall,
       });
-      return executeRequest(refreshedToken);
+      res = await executeRequest(token);
+    }
+
+    // Bounded single retry on transient 429 / 502 / 503 / 504 for idempotent reads
+    if (
+      isIdempotentRead &&
+      (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504)
+    ) {
+      const retryAfterSec = Number.parseInt(res.headers.get('retry-after') ?? '', 10);
+      const delayMs =
+        this.config.nodeEnv === 'test'
+          ? 10
+          : Number.isFinite(retryAfterSec) && retryAfterSec > 0
+            ? Math.min(retryAfterSec * 1000, 3_000)
+            : 500;
+      await res.text().catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      res = await executeRequest(token);
     }
 
     return res;
@@ -554,9 +580,10 @@ export class ZendeskClient {
             bytes,
           });
         } catch (attErr) {
+          // Zero Ticket Content Storage: NEVER log att.file_name or attachment content_url
           console.warn(
-            `[zendesk] Failed to download attachment ${att.id} (${att.file_name}) on ticket #${ticketId}:`,
-            (attErr as Error).message,
+            `[zendesk] Failed to download attachment ${att.id} on ticket #${ticketId}:`,
+            scrubSensitiveLogText((attErr as Error).message).slice(0, 200),
           );
         }
       }
@@ -577,62 +604,82 @@ export class ZendeskClient {
   }
 
   /**
-   * Safely downloads a Zendesk attachment into transient RAM.
-   * Uses manual redirects so the Zendesk OAuth Bearer token is NEVER forwarded to
-   * external S3 / zdusercontent.com pre-signed storage URLs (which reject foreign auth headers).
-   * Falls back to unauthenticated token-URL download when scoped tokens receive 401/403 on public token URLs.
+   * Safely downloads a Zendesk attachment into transient RAM with strict SSRF defense:
+   * - Validates every hop (including all redirects) against HTTPS-only public Zendesk/CDN allowlist
+   *   and rejects private/loopback/link-local/metadata IPs (with DNS rebinding checks in production).
+   * - Follows redirects manually (max 5 hops, NEVER `redirect: 'follow'`) so OAuth Bearer tokens
+   *   are ONLY ever sent to verified first-party `*.zendesk.com` hosts.
+   * - Streams response body with a hard byte ceiling to prevent OOM attacks from oversized files.
    */
-  private async downloadAttachmentBytes(
+  async downloadAttachmentBytes(
     tenant: TenantRecord,
     contentUrl: string,
     maxBytes: number,
   ): Promise<Buffer | null> {
+    const verifyDns = this.fetchImpl === fetch;
     const token = await this.getValidAccessToken(tenant);
 
-    // Hop 1: Authenticated request with manual redirect handling (supports Private Attachments / Secure Downloads)
-    let res = await this.fetchImpl(contentUrl, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: '*/*',
-      },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(20_000),
-    });
+    const fetchWithSafeRedirects = async (
+      startUrl: string,
+      allowInitialAuth: boolean,
+    ): Promise<Response> => {
+      let currentUrl = startUrl;
+      for (let hop = 0; hop <= MAX_ATTACHMENT_REDIRECT_HOPS; hop++) {
+        await assertSafeAttachmentUrl(currentUrl, {
+          requireZendeskHost: false,
+          tenantSubdomain: tenant.zendeskSubdomain,
+          verifyDns,
+        });
 
-    // Follow 30x redirect WITHOUT forwarding Authorization header to external CDN/S3
-    if (res.status >= 300 && res.status < 400) {
-      const location = res.headers.get('location');
-      if (location) {
-        const nextUrl = new URL(location, contentUrl).toString();
-        res = await this.fetchImpl(nextUrl, {
+        const sendAuth =
+          allowInitialAuth &&
+          hop === 0 &&
+          isZendeskFirstPartyHost(currentUrl, tenant.zendeskSubdomain);
+
+        const res = await this.fetchImpl(currentUrl, {
           method: 'GET',
-          headers: { Accept: '*/*' },
-          redirect: 'follow',
+          headers: sendAuth
+            ? {
+                Authorization: `Bearer ${token}`,
+                Accept: '*/*',
+                ...this.marketplaceHeaders(),
+              }
+            : { Accept: '*/*' },
+          redirect: 'manual',
           signal: AbortSignal.timeout(20_000),
         });
+
+        if (res.status >= 300 && res.status < 400) {
+          const location = res.headers.get('location');
+          await res.body?.cancel().catch(() => {});
+          if (!location) {
+            throw new Error(`HTTP ${res.status} redirect without Location header`);
+          }
+          currentUrl = new URL(location, currentUrl).toString();
+          continue;
+        }
+
+        return res;
       }
-    }
+
+      throw new Error('Blocked attachment download: too many redirects');
+    };
+
+    // Hop 1: Authenticated first-party request (supports Private Attachments / Secure Downloads)
+    let res = await fetchWithSafeRedirects(contentUrl, true);
 
     // Fallback: Zendesk token-signed public attachment URLs reject scoped OAuth Bearer headers with 401/403
     if (res.status === 401 || res.status === 403) {
-      res = await this.fetchImpl(contentUrl, {
-        method: 'GET',
-        headers: { Accept: '*/*' },
-        redirect: 'follow',
-        signal: AbortSignal.timeout(20_000),
-      });
+      await res.body?.cancel().catch(() => {});
+      res = await fetchWithSafeRedirects(contentUrl, false);
     }
 
     if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
       throw new Error(`HTTP ${res.status} fetching attachment`);
     }
 
-    const bytes = Buffer.from(await res.arrayBuffer());
-    if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) {
-      return null;
-    }
-    return bytes;
+    return readResponseWithByteLimit(res, maxBytes);
   }
 
   async applyTicketTagsAndNote(

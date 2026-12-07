@@ -57,6 +57,21 @@ export function generateRequestId(): string {
   return `req_${crypto.randomBytes(6).toString('hex')}`;
 }
 
+/**
+ * Scrubs any accidentally embedded attachment URLs, tokens, credentials, emails,
+ * or PII-like digit sequences from server-side log strings (Zero Ticket Content Storage).
+ */
+export function scrubSensitiveLogText(raw: string): string {
+  return raw
+    .replace(/https?:\/\/[^\s"'<>]*\/attachments\/[^\s"'<>]*/gi, '[REDACTED_ATTACHMENT_URL]')
+    .replace(/([?&](?:token|key|api_key|access_token|refresh_token|signature|sig|x-amz-signature|x-amz-credential)=)[^&\s"'<>]+/gi, '$1[REDACTED]')
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi, '$1 [REDACTED]')
+    .replace(/\b(AIza[0-9A-Za-z_-]{15,}|sk_live_[0-9A-Za-z]{10,}|ghp_[0-9A-Za-z]{10,}|pdl_(?:live|sdbx)_[A-Za-z0-9_-]{10,})\b/g, '[REDACTED_SECRET]')
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]')
+    .replace(/\b(?:\d[ -]*?){13,19}\b/g, '[REDACTED_CARD_OR_ID]')
+    .replace(/\b\d{3}-\d{2}-\d{4}\b/g, '[REDACTED_SSN]');
+}
+
 export function logStructuredError(opts: {
   requestId: string;
   route: string;
@@ -75,8 +90,10 @@ export function logStructuredError(opts: {
       status: opts.status,
       tenantSubdomain: opts.tenantSubdomain ?? null,
       errorName: errObj.name,
-      errorMessage: errObj.message.slice(0, 1000),
-      stack: errObj.stack ? errObj.stack.split('\n').slice(0, 8).join('\n') : undefined,
+      errorMessage: scrubSensitiveLogText(errObj.message).slice(0, 1000),
+      stack: errObj.stack
+        ? scrubSensitiveLogText(errObj.stack.split('\n').slice(0, 8).join('\n'))
+        : undefined,
       ...(opts.extra ?? {}),
       timestamp: new Date().toISOString(),
     }),

@@ -106,6 +106,13 @@ export interface OAuthRefreshLockResult {
   tenant: TenantRecord;
 }
 
+export class RubricLimitExceededError extends Error {
+  constructor(public readonly maxRubrics: number) {
+    super(`Maximum ${maxRubrics} rubric(s) allowed on current plan.`);
+    this.name = 'RubricLimitExceededError';
+  }
+}
+
 export interface Repository {
   getOrCreateTenant(subdomain: string): Promise<TenantRecord>;
   getTenantBySubdomain(subdomain: string): Promise<TenantRecord | null>;
@@ -153,10 +160,15 @@ export interface Repository {
     },
   ): Promise<TenantRecord>;
   consumeTicketQuota(tenantId: string): Promise<{ allowed: boolean; used: number; limit: number }>;
+  refundTicketQuota(tenantId: string): Promise<void>;
   listRubrics(tenantId: string): Promise<RubricRecord[]>;
   getRubricById(tenantId: string, rubricId: string): Promise<RubricRecord | null>;
   getDefaultRubric(tenantId: string): Promise<RubricRecord>;
-  createRubric(tenantId: string, input: RubricInput): Promise<RubricRecord>;
+  createRubric(
+    tenantId: string,
+    input: RubricInput,
+    opts?: { maxRubrics?: number },
+  ): Promise<RubricRecord>;
   updateRubric(tenantId: string, rubricId: string, input: RubricInput): Promise<RubricRecord | null>;
   deleteRubric(tenantId: string, rubricId: string): Promise<boolean>;
   saveEvaluation(
@@ -670,6 +682,17 @@ export class SqliteRepository implements Repository {
     return { allowed: true, used: nextCount, limit };
   }
 
+  async refundTicketQuota(tenantId: string): Promise<void> {
+    this.db
+      .prepare(
+        `UPDATE tenants
+         SET monthly_ticket_count = CASE WHEN monthly_ticket_count > 0 THEN monthly_ticket_count - 1 ELSE 0 END,
+             updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(new Date().toISOString(), tenantId);
+  }
+
   async listRubrics(tenantId: string): Promise<RubricRecord[]> {
     const rows = this.db
       .prepare(
@@ -693,35 +716,54 @@ export class SqliteRepository implements Repository {
     return this.createRubric(tenantId, DEFAULT_SAAS_RUBRIC);
   }
 
-  async createRubric(tenantId: string, input: RubricInput): Promise<RubricRecord> {
+  async createRubric(
+    tenantId: string,
+    input: RubricInput,
+    opts?: { maxRubrics?: number },
+  ): Promise<RubricRecord> {
     const id = `rub_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
     const now = new Date().toISOString();
-    if (input.isDefault) {
-      this.db.prepare(`UPDATE rubrics SET is_default = 0 WHERE tenant_id = ?`).run(tenantId);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (typeof opts?.maxRubrics === 'number') {
+        const countRow = this.db
+          .prepare(`SELECT COUNT(*) AS cnt FROM rubrics WHERE tenant_id = ? AND is_active = 1`)
+          .get(tenantId) as { cnt: number };
+        if (Number(countRow?.cnt ?? 0) >= opts.maxRubrics) {
+          throw new RubricLimitExceededError(opts.maxRubrics);
+        }
+      }
+      if (input.isDefault) {
+        this.db.prepare(`UPDATE rubrics SET is_default = 0 WHERE tenant_id = ?`).run(tenantId);
+      }
+      this.db
+        .prepare(
+          `INSERT INTO rubrics
+            (id, tenant_id, name, description, is_default, is_active, brand_ids_json, group_ids_json, exclude_tags_json,
+             pass_score_threshold, criteria_json, pii_config_json, auto_tag_config_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          tenantId,
+          input.name,
+          input.description,
+          input.isDefault ? 1 : 0,
+          JSON.stringify(input.brandIds ?? []),
+          JSON.stringify(input.groupIds ?? []),
+          JSON.stringify(input.excludeTags ?? []),
+          input.passScoreThreshold,
+          JSON.stringify(input.criteria),
+          JSON.stringify(input.piiConfig),
+          JSON.stringify(input.autoTagConfig),
+          now,
+          now,
+        );
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
     }
-    this.db
-      .prepare(
-        `INSERT INTO rubrics
-          (id, tenant_id, name, description, is_default, is_active, brand_ids_json, group_ids_json, exclude_tags_json,
-           pass_score_threshold, criteria_json, pii_config_json, auto_tag_config_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        tenantId,
-        input.name,
-        input.description,
-        input.isDefault ? 1 : 0,
-        JSON.stringify(input.brandIds ?? []),
-        JSON.stringify(input.groupIds ?? []),
-        JSON.stringify(input.excludeTags ?? []),
-        input.passScoreThreshold,
-        JSON.stringify(input.criteria),
-        JSON.stringify(input.piiConfig),
-        JSON.stringify(input.autoTagConfig),
-        now,
-        now,
-      );
     return (await this.getRubricById(tenantId, id))!;
   }
 

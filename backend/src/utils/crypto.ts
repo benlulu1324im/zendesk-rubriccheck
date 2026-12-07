@@ -149,7 +149,10 @@ export function verifyHs256Jwt<T extends Record<string, unknown>>(
 
   const payload = b64urlDecodeJson<T & { exp?: number }>(payloadSeg);
   const nowSec = Math.floor(Date.now() / 1000);
-  if (typeof payload.exp === 'number' && nowSec >= payload.exp) {
+  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) {
+    throw new Error('JWT missing exp claim');
+  }
+  if (nowSec >= payload.exp) {
     throw new Error('JWT expired');
   }
   return payload;
@@ -183,7 +186,10 @@ export function verifyRs256Jwt<T extends Record<string, unknown>>(
   }
 
   const payload = b64urlDecodeJson<T & { exp?: number; nbf?: number }>(payloadSeg);
-  if (typeof payload.exp === 'number' && nowSec >= payload.exp) {
+  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) {
+    throw new Error('ZAF JWT missing exp claim');
+  }
+  if (nowSec >= payload.exp) {
     throw new Error('ZAF JWT expired');
   }
   if (typeof payload.nbf === 'number' && nowSec < payload.nbf - 30) {

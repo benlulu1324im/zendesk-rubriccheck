@@ -231,13 +231,19 @@ export class EvaluationOrchestrator {
     let targetedPiiAttachments: TargetedPiiAttachment[] = [];
 
     // Run multimodal evaluation while media buffers live transiently in RAM
+    let evaluationSucceeded = false;
     try {
       execResult = await this.gemini.evaluate(rubric, input.transcriptText, input.attachments, {
         piiOnly,
       });
-      computed = computeEvaluationFromDecisions(rubric, execResult.response, planDef.autoRedact, {
-        piiOnly,
-      });
+      // Safety Lock: NEVER allow irreversible Auto-Redact when emergency fallback model was used
+      const allowAutoRedactOnPass = planDef.autoRedact && !execResult.usedFallback;
+      computed = computeEvaluationFromDecisions(
+        rubric,
+        execResult.response,
+        allowAutoRedactOnPass,
+        { piiOnly },
+      );
 
       if (computed.piiDetected) {
         const overallCategories: PiiCategory[] = computed.piiResults
@@ -246,23 +252,24 @@ export class EvaluationOrchestrator {
         const overallMaxProb = Math.max(...computed.piiResults.map((r) => r.probability), 0);
         const overallMaxConf = Math.max(...computed.piiResults.map((r) => r.confidence), 0);
 
+        // Always isolate individual attachments in RAM whenever multiple files exist OR whenever
+        // ticket transcript text was included alongside an attachment — prevents text-only PII or
+        // transcript prompt injections from ever falsely flagging or auto-redacting a clean file.
         const needsPerAttachmentPinpoint =
           input.attachments.length > 1 ||
-          (input.attachments.length === 1 &&
-            !piiOnly &&
-            input.transcriptText.trim().length > 0 &&
-            computed.piiAutoRedactEligible);
+          (input.attachments.length === 1 && !piiOnly && input.transcriptText.trim().length > 0);
 
         if (needsPerAttachmentPinpoint) {
-          // Surgical per-file PII verification in RAM so clean attachments on multi-file tickets are NEVER flagged or redacted
+          // Surgical per-file PII verification in RAM (raw media bytes only, zero transcript, zero filenames)
           const perFileResults = await Promise.all(
             input.attachments.map(async (att) => {
               try {
                 const subExec = await this.gemini.evaluate(rubric, '', [att], { piiOnly: true });
+                const allowSubAutoRedact = planDef.autoRedact && !subExec.usedFallback;
                 const subComp = computeEvaluationFromDecisions(
                   rubric,
                   subExec.response,
-                  planDef.autoRedact,
+                  allowSubAutoRedact,
                   { piiOnly: true },
                 );
                 if (!subComp.piiDetected) return null;
@@ -305,7 +312,7 @@ export class EvaluationOrchestrator {
               flaggedCategories: overallCategories,
               maxProb: overallMaxProb,
               maxConf: overallMaxConf,
-              eligibleForAutoRedact: computed.piiAutoRedactEligible,
+              eligibleForAutoRedact: computed.piiAutoRedactEligible && !execResult.usedFallback,
             },
           ];
         }
@@ -325,9 +332,14 @@ export class EvaluationOrchestrator {
           ];
         }
       }
+      evaluationSucceeded = true;
     } finally {
       // Explicitly release attachment buffers immediately after inference (zero persistence)
       input.attachments.length = 0;
+      // Refund pre-consumed quota unit if AI evaluation failed before saving a result
+      if (!evaluationSucceeded) {
+        await this.repo.refundTicketQuota(tenant.id).catch(() => {});
+      }
     }
 
     // Zero Ticket Content Storage: persist only ticketId, assigneeId, scores, and contentFingerprint

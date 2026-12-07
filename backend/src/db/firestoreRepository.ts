@@ -8,13 +8,14 @@ import {
   type RubricRecord,
   type ScanMode,
 } from '@rubriccheck/shared';
-import type {
-  DashboardOverview,
-  EvaluationRecord,
-  OAuthRefreshLockResult,
-  PiiFindingRecord,
-  Repository,
-  TenantRecord,
+import {
+  RubricLimitExceededError,
+  type DashboardOverview,
+  type EvaluationRecord,
+  type OAuthRefreshLockResult,
+  type PiiFindingRecord,
+  type Repository,
+  type TenantRecord,
 } from './repository.js';
 
 function nextMonthResetIso(from = new Date()): string {
@@ -462,6 +463,20 @@ export class FirestoreRepository implements Repository {
     });
   }
 
+  async refundTicketQuota(tenantId: string): Promise<void> {
+    const tenantRef = this.tenantsCol().doc(tenantId);
+    await this.db.runTransaction(async (tx: Transaction) => {
+      const snap = await tx.get(tenantRef);
+      if (!snap.exists) return;
+      const count = Number(snap.data()!.monthlyTicketCount ?? 0);
+      if (count <= 0) return;
+      tx.update(tenantRef, {
+        monthlyTicketCount: count - 1,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+  }
+
   async listRubrics(tenantId: string): Promise<RubricRecord[]> {
     const snap = await this.rubricsCol(tenantId).get();
     return snap.docs
@@ -487,19 +502,13 @@ export class FirestoreRepository implements Repository {
     return this.createRubric(tenantId, DEFAULT_SAAS_RUBRIC);
   }
 
-  async createRubric(tenantId: string, input: RubricInput): Promise<RubricRecord> {
+  async createRubric(
+    tenantId: string,
+    input: RubricInput,
+    opts?: { maxRubrics?: number },
+  ): Promise<RubricRecord> {
     const id = `rub_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
     const now = new Date().toISOString();
-    if (input.isDefault) {
-      const existing = await this.listRubrics(tenantId);
-      const batch = this.db.batch();
-      for (const r of existing) {
-        if (r.isDefault) {
-          batch.update(this.rubricsCol(tenantId).doc(r.id), { isDefault: false, updatedAt: now });
-        }
-      }
-      await batch.commit();
-    }
 
     const docData = {
       name: input.name,
@@ -516,7 +525,28 @@ export class FirestoreRepository implements Repository {
       createdAt: now,
       updatedAt: now,
     };
-    await this.rubricsCol(tenantId).doc(id).set(docData);
+
+    await this.db.runTransaction(async (tx: Transaction) => {
+      const snap = await tx.get(this.rubricsCol(tenantId));
+      const activeRubrics = snap.docs
+        .map((d) => this.mapRubric(d.id, tenantId, d.data()))
+        .filter((r) => r.isActive);
+
+      if (typeof opts?.maxRubrics === 'number' && activeRubrics.length >= opts.maxRubrics) {
+        throw new RubricLimitExceededError(opts.maxRubrics);
+      }
+
+      if (input.isDefault) {
+        for (const r of activeRubrics) {
+          if (r.isDefault) {
+            tx.update(this.rubricsCol(tenantId).doc(r.id), { isDefault: false, updatedAt: now });
+          }
+        }
+      }
+
+      tx.set(this.rubricsCol(tenantId).doc(id), docData);
+    });
+
     return this.mapRubric(id, tenantId, docData);
   }
 
