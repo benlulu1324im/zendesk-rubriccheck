@@ -9,7 +9,7 @@
   - **Cloud Run Production `v25` (`rubriccheck-qa-00024-22b`):** Deployed comma-separated multi-`ZENDESK_APP_ID` RS256 verification (currently `1320392`, ready for `<NEW_ID>,1320392` post-Submit) + all 3 mandatory `X-Zendesk-Marketplace-*` API headers (`Name: RubricCheck QA`, `Org-Id: 8639`, `App-Id: 1320392`); `27/27` Vitest + `build` + `typecheck` green; `/health` 200 OK & `0` ERROR logs
   - **Production Billing & Canonical Sites Verified:** `PADDLE_ENV=production`, `https://pay.luflow.dev/checkout/rubriccheck`, GCP Secret Manager mounts, canonical `https://luflow.dev/rubriccheck/*` URLs (HTTP 200), clean `d3v-luflow` Firestore
 - **In Progress:** None — stopped cleanly on Step 5 waiting for user's manual click on `Submit`
-- **Blockers / Waiting on User:** User to review open Partner Portal tab (`https://apps.zendesk.com/apps/new` Step 5), click `Submit`, and share the newly assigned public `app_id` so we update `ZENDESK_APP_ID=<NEW_ID>,1320392` on Cloud Run (local `git push` blocked by Windows schannel cert chain — committed locally)
+- **Blockers / Waiting on User:** User to review open Partner Portal tab (`https://apps.zendesk.com/apps/new` Step 5), click `Submit`, and share the newly assigned public `app_id` so we update `ZENDESK_APP_ID=<NEW_ID>,1320392` on Cloud Run
 - **Live Links & Artifacts:**
   - Cloud Run Production: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00024-22b`, `paddleEnv: production`)
   - Zendesk Partner Portal: `https://apps.zendesk.com/apps/new` (Org ID `8639`, Global OAuth `zdg-rubriccheck-qa` / `3202`)
