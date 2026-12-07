@@ -1,18 +1,18 @@
 # RubricCheck QA (Lu Flow) — Status
-- **Last Updated:** 2026-12-07 23:42
-- **Current Phase:** Stage 3 Complete — Zendesk Marketplace Wizard Ready on Step 5 (Stopped before Submit)
+- **Last Updated:** 2026-12-07 23:48
+- **Current Phase:** Stage 4 — Submitted to Zendesk Marketplace Review (Public `app_id: 1324967` Synced Live)
 - **Health:** GREEN
-- **Guardrails Check:** NEVER clicked Submit/Publish in Zendesk Marketplace | `0` touches to `../luflow-pay`, `../luflow-site`, Paddle, Framer, SheetProof, Stem Rescue | `0` secrets in git/logs/STATUS/chat | Browser actions strictly in `muziclulu` Chrome profile | Auto-Redact OFF (`>=0.95`) | Zero Ticket Content Storage | `0` internal stack/model leaks
+- **Guardrails Check:** User manually clicked Submit in Zendesk Marketplace | `0` touches to `../luflow-pay`, `../luflow-site`, Paddle, Framer, SheetProof, Stem Rescue | `0` secrets in git/logs/STATUS/chat | Auto-Redact OFF (`>=0.95`) | Zero Ticket Content Storage | `0` internal stack/model leaks
 - **Completed:**
-  - **Zendesk Live ZAT Validator (0 errors, 0 warnings):** Enriched `zaf-app/translations/en.json` with full Company Overview, Key Capabilities, Plans, and Mandatory Data Disclosure & Privacy; eliminated ZAT false-positive trigger words; rebuilt `rubriccheck-qa-1.0.0.zip` (`212 KB`, `67/67` checks) and passed live portal validation cleanly
-  - **Zendesk Partner Portal Steps 1–5 Filled (`muziclulu` Chrome open on Step 5):** Public listing, ZIP + Reviewer Notes, Categories (`WEM` + `Security, Risk and Compliance`), Privacy URL, `Free` + `Additional fees` (`Pricing URL`), Global OAuth `RubricCheck QA` (`zdg-rubriccheck-qa`, ID `3202`), all compliance answers + checkboxes set; `Submit` enabled & NOT clicked
-  - **Cloud Run Production `v25` (`rubriccheck-qa-00024-22b`):** Deployed comma-separated multi-`ZENDESK_APP_ID` RS256 verification (currently `1320392`, ready for `<NEW_ID>,1320392` post-Submit) + all 3 mandatory `X-Zendesk-Marketplace-*` API headers (`Name: RubricCheck QA`, `Org-Id: 8639`, `App-Id: 1320392`); `27/27` Vitest + `build` + `typecheck` green; `/health` 200 OK & `0` ERROR logs
-  - **Production Billing & Canonical Sites Verified:** `PADDLE_ENV=production`, `https://pay.luflow.dev/checkout/rubriccheck`, GCP Secret Manager mounts, canonical `https://luflow.dev/rubriccheck/*` URLs (HTTP 200), clean `d3v-luflow` Firestore
-- **In Progress:** None — stopped cleanly on Step 5 waiting for user's manual click on `Submit`
-- **Blockers / Waiting on User:** User to review open Partner Portal tab (`https://apps.zendesk.com/apps/new` Step 5), click `Submit`, and share the newly assigned public `app_id` so we update `ZENDESK_APP_ID=<NEW_ID>,1320392` on Cloud Run
+  - **Zendesk Marketplace Submission (Public `app_id: 1324967`):** User submitted `rubriccheck-qa-1.0.0.zip` (`0` errors / `0` warnings ZAT) under Partner Org `8639` with Global OAuth `zdg-rubriccheck-qa` (ID `3202`), categories (`WEM` + `Security, Risk and Compliance`), canonical `https://luflow.dev/rubriccheck/*` links, and `Free` + `Additional fees` pricing
+  - **Cloud Run Production Synced (`rubriccheck-qa-00025-qbv`):** Updated `ZENDESK_APP_ID=1324967,1320392` (dual RS256 `signedUrls` verification for public `1324967` + dev `1320392`, and primary `X-Zendesk-Marketplace-App-Id: 1324967` alongside `Name: RubricCheck QA` & `Org-Id: 8639`); `/health` `200 OK` (`paddleEnv: production`), `0` ERROR logs
+  - **Production Billing & Sites Live:** `PADDLE_ENV=production`, `https://pay.luflow.dev/checkout/rubriccheck`, GCP Secret Manager mounts, canonical `https://luflow.dev/rubriccheck/*` (HTTP 200), clean `d3v-luflow` Firestore
+  - **Verification & Repo Hygiene:** `27/27` Vitest + `build` + `typecheck` green, all submission assets & docs synced and pushed to `main`
+- **In Progress:** Zendesk Marketplace app review queue (`app_id: 1324967`)
+- **Blockers / Waiting on User:** Waiting for Zendesk Marketplace reviewer feedback / approval email
 - **Live Links & Artifacts:**
-  - Cloud Run Production: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00024-22b`, `paddleEnv: production`)
-  - Zendesk Partner Portal: `https://apps.zendesk.com/apps/new` (Org ID `8639`, Global OAuth `zdg-rubriccheck-qa` / `3202`)
+  - Cloud Run Production: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00025-qbv`, `ZENDESK_APP_ID=1324967,1320392`)
+  - Zendesk Marketplace Portal: `https://apps.zendesk.com/apps` (Org `8639`, Public App ID `1324967`, Global OAuth `zdg-rubriccheck-qa`)
   - Live Checkout (`luflow-pay`): `https://pay.luflow.dev/checkout/rubriccheck` | Product Site (`luflow-site`): `https://luflow.dev/rubriccheck/`
-  - Submission Pack: `marketplace-submission/` (`rubriccheck-qa-1.0.0.zip`, `listing-copy.md`, `final-submission-checklist.md`)
-- **Next Step:** User clicks `Submit` on Step 5 -> send new public `app_id` -> update `ZENDESK_APP_ID=<NEW_ID>,1320392` on Cloud Run.
+  - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck` (`main`)
+- **Next Step:** Monitor Zendesk Marketplace review notifications for `app_id: 1324967` and address any reviewer notes promptly.
