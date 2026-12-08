@@ -27,6 +27,7 @@ export interface TenantRecord {
   paddleCustomerId: string | null;
   paddleSubscriptionId: string | null;
   paddleStatus: string | null;
+  scheduledCancelAt: string | null;
   monthlyTicketCount: number;
   usageResetAt: string;
   createdAt: string;
@@ -80,6 +81,7 @@ export interface DashboardOverview {
     webhookActive: boolean;
     planTier: PlanTier;
     paddleStatus: string | null;
+    scheduledCancelAt: string | null;
     monthlyTicketCount: number;
     monthlyTicketLimit: number;
     usageResetAt: string;
@@ -157,6 +159,7 @@ export interface Repository {
       paddleCustomerId?: string | null;
       paddleSubscriptionId?: string | null;
       paddleStatus?: string | null;
+      scheduledCancelAt?: string | null;
     },
   ): Promise<TenantRecord>;
   consumeTicketQuota(tenantId: string): Promise<{ allowed: boolean; used: number; limit: number }>;
@@ -199,6 +202,11 @@ export interface Repository {
     actor: string,
   ): Promise<void>;
   recordBillingEventIfNew(eventId: string, eventType: string): Promise<boolean>;
+  recordZendeskWebhookInvocationIfNew(
+    tenantId: string,
+    invocationId: string,
+    ttlMs?: number,
+  ): Promise<boolean>;
   tryConsumeDailyFallback(
     dateKey: string,
     maxCalls: number,
@@ -243,6 +251,7 @@ export class SqliteRepository implements Repository {
         paddle_customer_id TEXT,
         paddle_subscription_id TEXT,
         paddle_status TEXT,
+        scheduled_cancel_at TEXT,
         monthly_ticket_count INTEGER NOT NULL DEFAULT 0,
         usage_reset_at TEXT NOT NULL,
         created_at TEXT NOT NULL,
@@ -317,6 +326,14 @@ export class SqliteRepository implements Repository {
         processed_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS webhook_invocations (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        invocation_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS fallback_daily (
         date_key TEXT PRIMARY KEY,
         count INTEGER NOT NULL DEFAULT 0,
@@ -342,6 +359,9 @@ export class SqliteRepository implements Repository {
       this.db.exec(
         `ALTER TABLE tenants ADD COLUMN oauth_refresh_lock_until INTEGER NOT NULL DEFAULT 0;`,
       );
+    }
+    if (!colNames.has('scheduled_cancel_at')) {
+      this.db.exec(`ALTER TABLE tenants ADD COLUMN scheduled_cancel_at TEXT;`);
     }
 
     const evalCols = this.db.prepare(`PRAGMA table_info(evaluations)`).all() as Array<{
@@ -370,6 +390,7 @@ export class SqliteRepository implements Repository {
       paddleCustomerId: row.paddle_customer_id ? String(row.paddle_customer_id) : null,
       paddleSubscriptionId: row.paddle_subscription_id ? String(row.paddle_subscription_id) : null,
       paddleStatus: row.paddle_status ? String(row.paddle_status) : null,
+      scheduledCancelAt: row.scheduled_cancel_at ? String(row.scheduled_cancel_at) : null,
       monthlyTicketCount: Number(row.monthly_ticket_count ?? 0),
       usageResetAt: String(row.usage_reset_at),
       createdAt: String(row.created_at),
@@ -627,28 +648,53 @@ export class SqliteRepository implements Repository {
       paddleCustomerId?: string | null;
       paddleSubscriptionId?: string | null;
       paddleStatus?: string | null;
+      scheduledCancelAt?: string | null;
     },
   ): Promise<TenantRecord> {
     const tenant = await this.getOrCreateTenant(subdomain);
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `UPDATE tenants
-         SET plan_tier = ?,
-             paddle_customer_id = COALESCE(?, paddle_customer_id),
-             paddle_subscription_id = COALESCE(?, paddle_subscription_id),
-             paddle_status = ?,
-             updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(
-        patch.planTier,
-        patch.paddleCustomerId ?? null,
-        patch.paddleSubscriptionId ?? null,
-        patch.paddleStatus ?? null,
-        now,
-        tenant.id,
-      );
+    const hasScheduledCancel = Object.prototype.hasOwnProperty.call(patch, 'scheduledCancelAt');
+    if (hasScheduledCancel) {
+      this.db
+        .prepare(
+          `UPDATE tenants
+           SET plan_tier = ?,
+               paddle_customer_id = COALESCE(?, paddle_customer_id),
+               paddle_subscription_id = COALESCE(?, paddle_subscription_id),
+               paddle_status = ?,
+               scheduled_cancel_at = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          patch.planTier,
+          patch.paddleCustomerId ?? null,
+          patch.paddleSubscriptionId ?? null,
+          patch.paddleStatus ?? null,
+          patch.scheduledCancelAt ?? null,
+          now,
+          tenant.id,
+        );
+    } else {
+      this.db
+        .prepare(
+          `UPDATE tenants
+           SET plan_tier = ?,
+               paddle_customer_id = COALESCE(?, paddle_customer_id),
+               paddle_subscription_id = COALESCE(?, paddle_subscription_id),
+               paddle_status = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          patch.planTier,
+          patch.paddleCustomerId ?? null,
+          patch.paddleSubscriptionId ?? null,
+          patch.paddleStatus ?? null,
+          now,
+          tenant.id,
+        );
+    }
     return (await this.getTenantById(tenant.id))!;
   }
 
@@ -1007,6 +1053,25 @@ export class SqliteRepository implements Repository {
     return Number(res.changes) > 0;
   }
 
+  async recordZendeskWebhookInvocationIfNew(
+    tenantId: string,
+    invocationId: string,
+    ttlMs = 10 * 60 * 1000,
+  ): Promise<boolean> {
+    const nowMs = Date.now();
+    const safeInv = invocationId.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 120);
+    const id = `${tenantId}__${safeInv}`;
+    // Evict expired rows opportunistically
+    this.db.prepare(`DELETE FROM webhook_invocations WHERE expires_at <= ?`).run(nowMs);
+    const res = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO webhook_invocations (id, tenant_id, invocation_id, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(id, tenantId, invocationId, nowMs + ttlMs, new Date(nowMs).toISOString());
+    return Number(res.changes) > 0;
+  }
+
   async tryConsumeDailyFallback(
     dateKey: string,
     maxCalls: number,
@@ -1081,6 +1146,7 @@ export class SqliteRepository implements Repository {
         webhookActive: Boolean(tenant.webhookId),
         planTier: tenant.planTier,
         paddleStatus: tenant.paddleStatus,
+        scheduledCancelAt: tenant.scheduledCancelAt,
         monthlyTicketCount: tenant.monthlyTicketCount,
         monthlyTicketLimit: PLAN_CATALOG[tenant.planTier].monthlyTicketLimit,
         usageResetAt: tenant.usageResetAt,

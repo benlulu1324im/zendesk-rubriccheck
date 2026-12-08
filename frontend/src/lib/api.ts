@@ -52,6 +52,7 @@ export interface OverviewDTO {
     webhookActive: boolean;
     planTier: PlanTier;
     paddleStatus: string | null;
+    scheduledCancelAt?: string | null;
     monthlyTicketCount: number;
     monthlyTicketLimit: number;
     usageResetAt: string;
@@ -80,6 +81,7 @@ export interface BillingConfigDTO {
   subdomain: string;
   currentTier: PlanTier;
   paddleStatus: string | null;
+  scheduledCancelAt?: string | null;
   hasPortalAccess: boolean;
   canManageBilling?: boolean;
   prices: {

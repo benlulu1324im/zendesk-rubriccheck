@@ -2308,4 +2308,254 @@ describe('Red-Team Security, AI Abuse, SSRF, Isolation & Resilience Suite', () =
     expect(bundle.lastCommentId).toBe('0');
     expect(bundle.attachments).toEqual([]);
   });
+
+  it('deduplicates Zendesk webhook invocations across Firestore instances and stores TTL expiresAt', async () => {
+    const { firestore, store } = createInMemoryFirestore();
+    const repoInstanceA = new FirestoreRepository({ databaseId: 'rubriccheck-prod', firestore });
+    const repoInstanceB = new FirestoreRepository({ databaseId: 'rubriccheck-prod', firestore });
+    const cfg = loadConfig({ NODE_ENV: 'test', ZENDESK_DEV_MODE: 'true' });
+
+    const tenant = await repoInstanceA.getOrCreateTenant('dedup-org');
+    await repoInstanceA.updateTenantOAuth(tenant.id, {
+      accessTokenEnc: encryptSecret('tok_dedup', cfg.encryptionKey),
+      refreshTokenEnc: null,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+
+    // Direct distributed repo check across two separate instances sharing the same Firestore
+    expect(await repoInstanceA.recordZendeskWebhookInvocationIfNew(tenant.id, 'inv-100', 600_000)).toBe(true);
+    expect(await repoInstanceB.recordZendeskWebhookInvocationIfNew(tenant.id, 'inv-100', 600_000)).toBe(false);
+    const storedKey = [...store.keys()].find((k) => k.startsWith('webhook_invocations/'));
+    expect(storedKey).toBeDefined();
+    expect(store.get(storedKey!)?.expiresAt).toBeDefined();
+
+    // HTTP end-to-end check across two Hono app instances (simulating two Cloud Run containers)
+    const appA = createApp({ config: cfg, repo: repoInstanceA });
+    const appB = createApp({ config: cfg, repo: repoInstanceB });
+    const body = JSON.stringify({
+      type: 'zen:event-type:ticket.status_changed',
+      subject: 'zen:ticket:701',
+      detail: { id: '701', status: 'SOLVED' },
+      event: { current: 'SOLVED', previous: 'OPEN' },
+    });
+
+    const first = await appA.request('/webhooks/zendesk?subdomain=dedup-org', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Zendesk-Webhook-Invocation-Id': 'zd-inv-shared-777',
+      },
+      body,
+    });
+    expect(first.status).toBe(200);
+    expect(((await first.json()) as { queued?: boolean }).queued).toBe(true);
+
+    const second = await appB.request('/webhooks/zendesk?subdomain=dedup-org', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Zendesk-Webhook-Invocation-Id': 'zd-inv-shared-777',
+      },
+      body,
+    });
+    expect(second.status).toBe(200);
+    const secondJson = (await second.json()) as { ok: boolean; duplicate?: boolean };
+    expect(secondJson.ok).toBe(true);
+    expect(secondJson.duplicate).toBe(true);
+  });
+
+  it('persists and clears Paddle scheduled_change cancellation date across webhooks, overview, and billing config', async () => {
+    const { firestore } = createInMemoryFirestore();
+    const repo = new FirestoreRepository({ databaseId: 'rubriccheck-prod', firestore });
+    const cfg = loadConfig({
+      NODE_ENV: 'test',
+      ZENDESK_DEV_MODE: 'true',
+      PADDLE_WEBHOOK_SECRET: 'pdl_ntfset_test_secret_1234567890',
+      PADDLE_PRICE_SCALE_MONTHLY: 'pri_01scale_monthly_live',
+    });
+    const testApp = createApp({ config: cfg, repo });
+
+    const devRes = await testApp.request('/api/session/dev', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subdomain: 'cancel-org' }),
+    });
+    const { token } = (await devRes.json()) as { token: string };
+
+    const sign = (body: string) => {
+      const ts = Math.floor(Date.now() / 1000).toString();
+      const h1 = crypto
+        .createHmac('sha256', cfg.paddleWebhookSecret)
+        .update(`${ts}:${body}`)
+        .digest('hex');
+      return `ts=${ts};h1=${h1}`;
+    };
+
+    // 1. Subscription created (active, no scheduled cancel)
+    const createdBody = JSON.stringify({
+      event_id: 'evt_sc_1',
+      event_type: 'subscription.created',
+      data: {
+        id: 'sub_01canceltest',
+        status: 'active',
+        customer_id: 'ctm_01canceltest',
+        custom_data: { app: 'rubriccheck-qa', zendesk_subdomain: 'cancel-org' },
+        items: [{ price: { id: 'pri_01scale_monthly_live' } }],
+      },
+    });
+    expect(
+      (
+        await testApp.request('/webhooks/paddle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Paddle-Signature': sign(createdBody) },
+          body: createdBody,
+        })
+      ).status,
+    ).toBe(200);
+
+    // 2. Customer schedules cancellation at period end via Paddle Portal -> subscription.updated
+    const cancelScheduledIso = '2027-01-07T21:54:14.903Z';
+    const updatedCancelBody = JSON.stringify({
+      event_id: 'evt_sc_2',
+      event_type: 'subscription.updated',
+      data: {
+        id: 'sub_01canceltest',
+        status: 'active',
+        customer_id: 'ctm_01canceltest',
+        custom_data: { app: 'rubriccheck-qa', zendesk_subdomain: 'cancel-org' },
+        items: [{ price: { id: 'pri_01scale_monthly_live' } }],
+        scheduled_change: {
+          action: 'cancel',
+          effective_at: cancelScheduledIso,
+          resume_at: null,
+        },
+      },
+    });
+    expect(
+      (
+        await testApp.request('/webhooks/paddle', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Paddle-Signature': sign(updatedCancelBody),
+          },
+          body: updatedCancelBody,
+        })
+      ).status,
+    ).toBe(200);
+
+    // Verify both GET /api/billing/config and GET /api/dashboard/overview expose scheduledCancelAt
+    const billingCfg = (await (
+      await testApp.request('/api/billing/config', {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    ).json()) as { currentTier: string; scheduledCancelAt: string | null };
+    expect(billingCfg.currentTier).toBe('scale');
+    expect(billingCfg.scheduledCancelAt).toBe(cancelScheduledIso);
+
+    const overview1 = (await (
+      await testApp.request('/api/dashboard/overview', {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    ).json()) as { tenant: { planTier: string; scheduledCancelAt: string | null } };
+    expect(overview1.tenant.planTier).toBe('scale');
+    expect(overview1.tenant.scheduledCancelAt).toBe(cancelScheduledIso);
+
+    // 3. Customer resumes subscription -> scheduled_change: null clears scheduledCancelAt
+    const resumedBody = JSON.stringify({
+      event_id: 'evt_sc_3',
+      event_type: 'subscription.updated',
+      data: {
+        id: 'sub_01canceltest',
+        status: 'active',
+        customer_id: 'ctm_01canceltest',
+        custom_data: { app: 'rubriccheck-qa', zendesk_subdomain: 'cancel-org' },
+        items: [{ price: { id: 'pri_01scale_monthly_live' } }],
+        scheduled_change: null,
+      },
+    });
+    expect(
+      (
+        await testApp.request('/webhooks/paddle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Paddle-Signature': sign(resumedBody) },
+          body: resumedBody,
+        })
+      ).status,
+    ).toBe(200);
+
+    const billingAfterResume = (await (
+      await testApp.request('/api/billing/config', {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    ).json()) as { currentTier: string; scheduledCancelAt: string | null };
+    expect(billingAfterResume.currentTier).toBe('scale');
+    expect(billingAfterResume.scheduledCancelAt).toBeNull();
+  });
+
+  it('posts clean multi-line Zendesk internal notes for PII alerts without leaking raw values or clutter', async () => {
+    const { firestore } = createInMemoryFirestore();
+    const repo = new FirestoreRepository({ databaseId: 'rubriccheck-prod', firestore });
+    const cfg = loadConfig({ NODE_ENV: 'test', ZENDESK_DEV_MODE: 'true' });
+
+    const tenant = await repo.getOrCreateTenant('notes-org');
+    await repo.updateTenantOAuth(tenant.id, {
+      accessTokenEnc: encryptSecret('tok_notes', cfg.encryptionKey),
+      refreshTokenEnc: null,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    const hydrated = (await repo.getTenantById(tenant.id))!;
+
+    const postedNotes: string[] = [];
+    const mockZdFetch: typeof fetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes('/tickets/999.json') && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body ?? '{}')) as {
+          ticket?: { comment?: { body?: string; public?: boolean } };
+        };
+        if (body.ticket?.comment?.body) {
+          expect(body.ticket.comment.public).toBe(false);
+          postedNotes.push(body.ticket.comment.body);
+        }
+        return new Response(JSON.stringify({ ticket: { id: 999 } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    };
+
+    const orchestrator = new EvaluationOrchestrator(
+      repo,
+      new GeminiDecisionEngine(cfg, fetch, repo),
+      new ZendeskClient(cfg, repo, mockZdFetch),
+    );
+    await orchestrator.evaluateBundle(hydrated, {
+      ticketId: '999',
+      assigneeId: 'agent_9',
+      lastCommentId: 'cmt_999',
+      transcriptText: 'Customer: Please refund card 4532-0155-8812-3456.\nAgent: Checking now.',
+      attachments: [
+        {
+          attachmentId: '77001',
+          commentId: '88001',
+          filename: 'card_photo.png',
+          mimeType: 'image/png',
+          contentUrl: 'https://notes-org.zendesk.com/attachments/token/fake/?name=card_photo.png',
+          bytes: Buffer.alloc(0),
+        },
+      ],
+      writeBackToZendesk: true,
+      triggerSource: 'manual',
+    });
+
+    expect(postedNotes).toHaveLength(1);
+    const note = postedNotes[0];
+    expect(note).toContain('[RubricCheck PII Guardrail]');
+    expect(note).toContain('\nDetected:');
+    expect(note).toContain('\nSeverity:');
+    expect(note).toContain('\nNext step:');
+    // Must never leak raw card digits, filenames, or internal stack names
+    expect(note).not.toContain('4532');
+    expect(note).not.toContain('card_photo.png');
+    expect(note.toLowerCase()).not.toContain('gemini');
+    expect(note.toLowerCase()).not.toContain('firestore');
+  });
 });

@@ -13,6 +13,7 @@ import {
   ShieldAlertIcon,
   ShieldCheckIcon,
 } from '../components/Icons';
+import { InfoTooltip } from '../components/InfoTooltip';
 
 interface Props {
   api: ApiClient;
@@ -302,15 +303,26 @@ export function TicketSidebar({
                     .map((cat) => PII_CATEGORY_META[cat]?.label ?? cat)
                     .join(', ');
                   const pct = Math.round(finding.maxProbability * 100);
+                  const isRedactableFile =
+                    finding.commentId !== '0' &&
+                    /^\d+$/.test(finding.ticketId) &&
+                    /^\d+$/.test(finding.attachmentId);
+                  const isTextOnly = finding.attachmentId.startsWith('text');
 
                   return (
                     <div key={finding.id} className="sb-pii-item">
                       <div className="sb-pii-summary num">
                         {categorySummary} · {pct}%
                       </div>
-                      <div className="sb-pii-sub mono">Attachment #{finding.attachmentId}</div>
+                      <div className={`sb-pii-sub ${isRedactableFile ? 'mono' : ''}`}>
+                        {isRedactableFile
+                          ? `Attachment #${finding.attachmentId}`
+                          : isTextOnly
+                            ? 'Conversation text · Redact manually in Zendesk, then dismiss'
+                            : `Manual scan · ${finding.attachmentId}`}
+                      </div>
 
-                      {confirmingId === finding.id ? (
+                      {isRedactableFile && confirmingId === finding.id ? (
                         <div
                           className="sb-pii-confirm"
                           role="alertdialog"
@@ -340,20 +352,22 @@ export function TicketSidebar({
                         </div>
                       ) : (
                         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          {isRedactableFile && (
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-xs"
+                              onClick={() => setConfirmingId(finding.id)}
+                            >
+                              Redact
+                            </button>
+                          )}
                           <button
                             type="button"
-                            className="btn btn-danger btn-xs"
-                            onClick={() => setConfirmingId(finding.id)}
-                          >
-                            Redact
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-xs"
+                            className={`btn ${isRedactableFile ? 'btn-ghost' : 'btn-secondary'} btn-xs`}
                             disabled={busyFindingId === finding.id}
                             onClick={() => void handleDismiss(finding.id)}
                           >
-                            Dismiss
+                            {busyFindingId === finding.id ? 'Dismissing…' : 'Dismiss'}
                           </button>
                         </div>
                       )}
@@ -454,8 +468,14 @@ export function TicketSidebar({
                 )}
 
                 {/* Collapsible Criteria */}
-                <section className="sb-block" style={{ borderBottom: 'none' }}>
-                  <h3 className="sb-section-label">Criteria</h3>
+                <section className="sb-block sb-criteria-section">
+                  <div className="sb-section-head">
+                    <h3 className="sb-section-label">Criteria</h3>
+                    <span className="sb-section-count num">
+                      {evaluation.criteriaResults.filter((c) => c.passed && !c.criticalFailed).length}/
+                      {evaluation.criteriaResults.length} passed
+                    </span>
+                  </div>
                   <div className="sb-criteria">
                     {evaluation.criteriaResults.map((c) => {
                       const isExpanded = expandedCriterionId === c.criterionId;
@@ -464,14 +484,17 @@ export function TicketSidebar({
                         : c.passed
                           ? 'var(--zd-success-bg)'
                           : 'var(--zd-warning-bg)';
-                      const textColor = c.criticalFailed
-                        ? 'var(--zd-danger-fg)'
+                      const pillCls = c.criticalFailed
+                        ? 'badge-danger'
                         : c.passed
-                          ? 'var(--zd-success-fg)'
-                          : 'var(--zd-warning-fg)';
+                          ? 'badge-pass'
+                          : 'badge-warn';
 
                       return (
-                        <div key={c.criterionId} className="sb-criterion">
+                        <div
+                          key={c.criterionId}
+                          className={`sb-criterion ${isExpanded ? 'open' : ''}`}
+                        >
                           <button
                             type="button"
                             className="sb-criterion-trigger"
@@ -486,13 +509,17 @@ export function TicketSidebar({
                                 {c.label}
                               </span>
                             </span>
-                            <span className="sb-criterion-right num" style={{ color: textColor }}>
-                              {c.kind === 'score'
-                                ? `${c.rawValue.toFixed(1)}/${c.maxValue}`
-                                : c.passed
-                                  ? 'Pass'
-                                  : 'Fail'}
-                              <ChevronIcon size={13} rotated={isExpanded} />
+                            <span className="sb-criterion-right">
+                              <span className={`badge ${pillCls} sb-score-pill num`}>
+                                {c.kind === 'score'
+                                  ? `${c.rawValue.toFixed(1)}/${c.maxValue}`
+                                  : c.passed
+                                    ? 'Pass'
+                                    : 'Fail'}
+                              </span>
+                              <span className="sb-criterion-chevron">
+                                <ChevronIcon size={13} rotated={isExpanded} />
+                              </span>
                             </span>
                           </button>
 
@@ -503,8 +530,11 @@ export function TicketSidebar({
                                   Score: <strong>{Math.round(c.normalizedScore)}%</strong>
                                 </span>
                                 <span>Weight: {c.weight}%</span>
+                                {c.confidence > 0 && (
+                                  <span>Conf: {Math.round(c.confidence * 100)}%</span>
+                                )}
                               </div>
-                              <div className="sb-meter" style={{ marginTop: 0 }}>
+                              <div className="sb-meter sb-meter-detail" style={{ marginTop: 0 }}>
                                 <div
                                   className="sb-meter-fill"
                                   style={{
@@ -514,13 +544,7 @@ export function TicketSidebar({
                                 />
                               </div>
                               {c.criticalFailed && (
-                                <div
-                                  style={{
-                                    marginTop: 6,
-                                    color: 'var(--zd-danger-fg)',
-                                    fontWeight: 600,
-                                  }}
-                                >
+                                <div className="sb-criterion-critical">
                                   Critical compliance fail overrides ticket pass status.
                                 </div>
                               )}
@@ -553,7 +577,13 @@ export function TicketSidebar({
         )}
 
         <div className="sb-quota-row">
-          <span style={{ textTransform: 'capitalize' }}>{quota.planTier} plan</span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, textTransform: 'capitalize' }}>
+            {quota.planTier} plan
+            <InfoTooltip
+              label="Quota information"
+              text="Monthly unique ticket evaluations. Re-scanning an unchanged ticket uses cached results at 0 quota."
+            />
+          </span>
           <span className="num">
             {quota.used.toLocaleString()} / {quota.limit.toLocaleString()}
           </span>

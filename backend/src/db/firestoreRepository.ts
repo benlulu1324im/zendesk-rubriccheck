@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { Firestore, type DocumentData, type Transaction } from '@google-cloud/firestore';
+import { Firestore, Timestamp, type DocumentData, type Transaction } from '@google-cloud/firestore';
 import {
   DEFAULT_SAAS_RUBRIC,
   PLAN_CATALOG,
@@ -86,6 +86,10 @@ export class FirestoreRepository implements Repository {
     return this.db.collection('billing_events');
   }
 
+  private webhookInvocationsCol() {
+    return this.db.collection('webhook_invocations');
+  }
+
   private systemMetricsCol() {
     return this.db.collection('system_metrics');
   }
@@ -105,6 +109,7 @@ export class FirestoreRepository implements Repository {
       paddleCustomerId: data.paddleCustomerId ? String(data.paddleCustomerId) : null,
       paddleSubscriptionId: data.paddleSubscriptionId ? String(data.paddleSubscriptionId) : null,
       paddleStatus: data.paddleStatus ? String(data.paddleStatus) : null,
+      scheduledCancelAt: data.scheduledCancelAt ? String(data.scheduledCancelAt) : null,
       monthlyTicketCount: Number(data.monthlyTicketCount ?? 0),
       usageResetAt: String(data.usageResetAt ?? nextMonthResetIso()),
       createdAt: String(data.createdAt ?? new Date().toISOString()),
@@ -206,6 +211,7 @@ export class FirestoreRepository implements Repository {
         paddleCustomerId: null,
         paddleSubscriptionId: null,
         paddleStatus: null,
+        scheduledCancelAt: null,
         monthlyTicketCount: 0,
         usageResetAt: resetAt,
         createdAt: now,
@@ -397,6 +403,7 @@ export class FirestoreRepository implements Repository {
       paddleCustomerId?: string | null;
       paddleSubscriptionId?: string | null;
       paddleStatus?: string | null;
+      scheduledCancelAt?: string | null;
     },
   ): Promise<TenantRecord> {
     const tenant = await this.getOrCreateTenant(subdomain);
@@ -410,6 +417,9 @@ export class FirestoreRepository implements Repository {
     }
     if (patch.paddleSubscriptionId) {
       update.paddleSubscriptionId = patch.paddleSubscriptionId;
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'scheduledCancelAt')) {
+      update.scheduledCancelAt = patch.scheduledCancelAt ?? null;
     }
     await this.tenantsCol().doc(tenant.id).set(update, { merge: true });
     return (await this.getTenantById(tenant.id))!;
@@ -793,6 +803,37 @@ export class FirestoreRepository implements Repository {
     }
   }
 
+  /**
+   * Distributed cross-instance Zendesk webhook invocation deduplication stored in Firestore
+   * with a native TTL `expiresAt` Timestamp (avoids duplicate fetchTicketBundle calls across instances).
+   */
+  async recordZendeskWebhookInvocationIfNew(
+    tenantId: string,
+    invocationId: string,
+    ttlMs = 10 * 60 * 1000,
+  ): Promise<boolean> {
+    const safeInv = invocationId.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 120);
+    const docId = `${tenantId}__${safeInv}`;
+    const ref = this.webhookInvocationsCol().doc(docId);
+    const nowMs = Date.now();
+    try {
+      await ref.create({
+        tenantId,
+        invocationId,
+        createdAt: new Date(nowMs).toISOString(),
+        expiresAt: Timestamp.fromMillis(nowMs + ttlMs),
+        expiresAtMs: nowMs + ttlMs,
+      });
+      return true;
+    } catch (err) {
+      const code = (err as { code?: number | string })?.code;
+      if (code === 6 || code === 'ALREADY_EXISTS' || String(err).includes('ALREADY_EXISTS')) {
+        return false;
+      }
+      throw err;
+    }
+  }
+
   async tryConsumeDailyFallback(
     dateKey: string,
     maxCalls: number,
@@ -869,6 +910,7 @@ export class FirestoreRepository implements Repository {
         webhookActive: Boolean(tenant.webhookId),
         planTier: tenant.planTier,
         paddleStatus: tenant.paddleStatus,
+        scheduledCancelAt: tenant.scheduledCancelAt,
         monthlyTicketCount: tenant.monthlyTicketCount,
         monthlyTicketLimit: PLAN_CATALOG[tenant.planTier].monthlyTicketLimit,
         usageResetAt: tenant.usageResetAt,

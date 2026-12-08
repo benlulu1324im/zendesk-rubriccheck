@@ -926,7 +926,10 @@ export function createApp(deps: AppDependencies) {
         await zendesk.applyTicketTagsAndNote(auth.tenant, finding.ticketId, {
           additionalTags: [defRubric.autoTagConfig.redactedTag],
           removeTags: hasRemainingOpenPii ? [] : [defRubric.autoTagConfig.piiTag],
-          internalNote: `[RubricCheck PII Guardrail] Attachment #${finding.attachmentId} was permanently redacted by ${auth.claims.userName}.`,
+          internalNote: [
+            '[RubricCheck PII Guardrail] Attachment redacted',
+            `Attachment #${finding.attachmentId} permanently removed by ${auth.claims.userName}.`,
+          ].join('\n'),
         });
       } catch (tagErr) {
         console.warn(
@@ -978,7 +981,8 @@ export function createApp(deps: AppDependencies) {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
     const admin = isAdmin(auth.claims);
-    const base = billing.getClientCheckoutConfig(auth.tenant);
+    const syncedTenant = await billing.syncScheduledCancelStateIfNeeded(auth.tenant);
+    const base = billing.getClientCheckoutConfig(syncedTenant);
     return c.json({
       ...base,
       canManageBilling: admin,
@@ -1009,16 +1013,16 @@ export function createApp(deps: AppDependencies) {
     }
   });
 
-  // Deduplicate rapid concurrent Zendesk event bursts per (tenantId:ticketId) and duplicate webhook invocations
+  // Deduplicate rapid concurrent Zendesk event bursts per (tenantId:ticketId)
   const inflightTicketScans = new Map<string, Promise<unknown>>();
-  const recentZendeskInvocations = new Map<string, number>();
 
   /**
    * Zendesk Event Webhook Receiver:
    * - Real-time PII scan immediately on `attachment_linked_to_comment` (and comments with attachments).
    * - Full automated QA rubric scan on `status_changed` to `solved` or `closed`.
    * - Skips plain mid-thread text replies (`comment_added` without attachments) to protect tenant quota.
-   * - Guards against self-posted `[RubricCheck PII Guardrail]` internal notes and uses exact SHA-256 fingerprint cache.
+   * - Guards against self-posted `[RubricCheck PII Guardrail]` internal notes and uses distributed
+   *   Firestore invocation idempotency + exact SHA-256 fingerprint cache.
    */
   app.post('/webhooks/zendesk', async (c) => {
     const rawBody = await c.req.text();
@@ -1046,21 +1050,17 @@ export function createApp(deps: AppDependencies) {
       return c.json({ error: 'Webhook signing secret not configured for tenant' }, 401);
     }
 
-    // Idempotency guard for Zendesk retry deliveries carrying the same invocation ID
+    // Distributed idempotency guard for Zendesk retry deliveries carrying the same invocation ID
     const invocationId = (c.req.header('x-zendesk-webhook-invocation-id') ?? '').trim();
     if (invocationId) {
-      const now = Date.now();
-      const dedupKey = `${tenant.id}:${invocationId}`;
-      const seenUntil = recentZendeskInvocations.get(dedupKey);
-      if (seenUntil && seenUntil > now) {
+      const isNewInvocation = await repo.recordZendeskWebhookInvocationIfNew(
+        tenant.id,
+        invocationId,
+        10 * 60 * 1000,
+      );
+      if (!isNewInvocation) {
         return c.json({ ok: true, duplicate: true });
       }
-      if (recentZendeskInvocations.size >= 10_000) {
-        for (const [k, exp] of recentZendeskInvocations.entries()) {
-          if (exp <= now) recentZendeskInvocations.delete(k);
-        }
-      }
-      recentZendeskInvocations.set(dedupKey, now + 10 * 60 * 1000);
     }
 
     let payload: {

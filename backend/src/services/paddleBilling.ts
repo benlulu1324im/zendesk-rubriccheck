@@ -12,6 +12,10 @@ interface PaddleWebhookEnvelope {
     status?: string;
     customer_id?: string;
     subscription_id?: string;
+    scheduled_change?: {
+      action?: string | null;
+      effective_at?: string | null;
+    } | null;
     custom_data?: Record<string, unknown> | null;
     items?: Array<{
       price?: { id?: string; product_id?: string };
@@ -28,6 +32,7 @@ export class PaddleBillingService {
   private readonly sdk: Paddle | null;
   private readonly knownProductIds: Set<string>;
   private readonly knownPriceIds: Set<string>;
+  private readonly cancelSyncCache = new Map<string, number>();
 
   constructor(
     private readonly config: AppConfig,
@@ -95,10 +100,49 @@ export class PaddleBillingService {
       subdomain: tenant.zendeskSubdomain,
       currentTier: tenant.planTier,
       paddleStatus: tenant.paddleStatus,
+      scheduledCancelAt: tenant.scheduledCancelAt,
       hasPortalAccess: Boolean(tenant.paddleCustomerId),
       prices: this.config.paddlePrices,
       plans: PLAN_CATALOG,
     };
+  }
+
+  /**
+   * Read-only cached reconciliation of scheduled cancellation state for existing subscribers
+   * whose cancellation occurred before `scheduledCancelAt` persistence was enabled.
+   */
+  async syncScheduledCancelStateIfNeeded(tenant: TenantRecord): Promise<TenantRecord> {
+    if (
+      !this.sdk ||
+      tenant.planTier === 'free' ||
+      !tenant.paddleSubscriptionId ||
+      tenant.scheduledCancelAt
+    ) {
+      return tenant;
+    }
+    const now = Date.now();
+    const lastChecked = this.cancelSyncCache.get(tenant.id) ?? 0;
+    if (now - lastChecked < 15 * 60 * 1000) {
+      return tenant;
+    }
+    this.cancelSyncCache.set(tenant.id, now);
+    try {
+      const sub = await this.sdk.subscriptions.get(tenant.paddleSubscriptionId);
+      const action = sub.scheduledChange?.action ?? null;
+      const effectiveAt = sub.scheduledChange?.effectiveAt ?? null;
+      if (action === 'cancel' && effectiveAt) {
+        return await this.repo.updateTenantBilling(tenant.zendeskSubdomain, {
+          planTier: tenant.planTier,
+          paddleCustomerId: tenant.paddleCustomerId,
+          paddleSubscriptionId: tenant.paddleSubscriptionId,
+          paddleStatus: sub.status ?? tenant.paddleStatus,
+          scheduledCancelAt: effectiveAt,
+        });
+      }
+    } catch {
+      // Non-blocking read-only check — never break billing config rendering
+    }
+    return tenant;
   }
 
   async handleWebhook(
@@ -172,11 +216,7 @@ export class PaddleBillingService {
         : event.data.subscription_id ?? null;
 
     switch (event.event_type) {
-      case 'transaction.completed':
-      case 'subscription.created':
-      case 'subscription.updated':
-      case 'subscription.activated': {
-        // Keep paid tier active during active/trialing/past_due; downgrade on canceled/paused
+      case 'transaction.completed': {
         const activeStatuses = new Set(['active', 'trialing', 'past_due', 'completed']);
         const effectiveTier: PlanTier =
           !status || activeStatuses.has(status) ? resolvedTier : 'free';
@@ -188,6 +228,27 @@ export class PaddleBillingService {
         });
         break;
       }
+      case 'subscription.created':
+      case 'subscription.updated':
+      case 'subscription.activated': {
+        // Keep paid tier active during active/trialing/past_due; downgrade on canceled/paused
+        const activeStatuses = new Set(['active', 'trialing', 'past_due', 'completed']);
+        const effectiveTier: PlanTier =
+          !status || activeStatuses.has(status) ? resolvedTier : 'free';
+        const scheduledCancelAt =
+          event.data.scheduled_change?.action === 'cancel' &&
+          typeof event.data.scheduled_change.effective_at === 'string'
+            ? event.data.scheduled_change.effective_at
+            : null;
+        await this.repo.updateTenantBilling(subdomain, {
+          planTier: effectiveTier,
+          paddleCustomerId: event.data.customer_id ?? null,
+          paddleSubscriptionId: subscriptionId,
+          paddleStatus: status ?? 'active',
+          scheduledCancelAt,
+        });
+        break;
+      }
       case 'subscription.canceled':
       case 'subscription.paused': {
         await this.repo.updateTenantBilling(subdomain, {
@@ -195,6 +256,7 @@ export class PaddleBillingService {
           paddleCustomerId: event.data.customer_id ?? null,
           paddleSubscriptionId: subscriptionId,
           paddleStatus: status ?? (event.event_type === 'subscription.paused' ? 'paused' : 'canceled'),
+          scheduledCancelAt: null,
         });
         break;
       }

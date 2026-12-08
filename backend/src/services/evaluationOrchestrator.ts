@@ -446,10 +446,21 @@ export class EvaluationOrchestrator {
           .filter((r) => r.flagged)
           .map((r) => `${r.label} (${Math.round(r.probability * 100)}%)`)
           .join(', ');
+        const severityLabel =
+          computed.piiSeverity.charAt(0).toUpperCase() + computed.piiSeverity.slice(1);
         internalNote =
           autoRedactedAttachmentIds.length > 0
-            ? `[RubricCheck PII Guardrail] Exposed sensitive data (${cats}) was automatically redacted from ${autoRedactedAttachmentIds.length} attachment(s). QA Score: ${computed.overallScore}/100.`
-            : `[RubricCheck PII Guardrail] Warning: Potential exposed PII detected (${cats}) with severity ${computed.piiSeverity.toUpperCase()}. Open the RubricCheck sidebar to inspect and redact in one click.`;
+            ? [
+                '[RubricCheck PII Guardrail] Attachment auto-redacted',
+                `Detected: ${cats}`,
+                `Action: ${autoRedactedAttachmentIds.length} attachment${autoRedactedAttachmentIds.length === 1 ? '' : 's'} permanently removed · QA Score ${computed.overallScore}/100`,
+              ].join('\n')
+            : [
+                '[RubricCheck PII Guardrail] Sensitive data detected',
+                `Detected: ${cats}`,
+                `Severity: ${severityLabel}`,
+                'Next step: Review and redact from the RubricCheck sidebar.',
+              ].join('\n');
       }
 
       try {

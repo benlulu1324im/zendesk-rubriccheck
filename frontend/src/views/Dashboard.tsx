@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  computeRubricTextLength,
+  MAX_RUBRIC_TOTAL_CHARS,
   PII_CATEGORY_META,
   PLAN_CATALOG,
   type PiiCategory,
@@ -31,17 +33,102 @@ import {
   ShieldCheckIcon,
   TrashIcon,
 } from '../components/Icons';
+import { InfoTooltip } from '../components/InfoTooltip';
 
 export type DashTab = 'overview' | 'rubrics' | 'tester' | 'billing';
 
 interface Props {
   api: ApiClient;
+  initialOverview?: OverviewDTO | null;
   activeTab: DashTab;
   colorScheme: ColorScheme;
   inZendesk?: boolean;
   onTabChange: (tab: DashTab) => void;
   onInspectTicket: (ticketId: string) => void;
   onNotify: (msg: string) => void;
+}
+
+const TIER_RANK: Record<PlanTier, number> = {
+  free: 0,
+  starter: 1,
+  growth: 2,
+  scale: 3,
+};
+
+function formatCalendarDate(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(parsed);
+}
+
+function uniqueRubricName(baseName: string, existingNames: string[]): string {
+  const existing = new Set(existingNames.map((n) => n.trim().toLowerCase()));
+  if (!existing.has(baseName.trim().toLowerCase())) return baseName;
+  for (let i = 2; i < 100; i += 1) {
+    const candidate = `${baseName} (${i})`;
+    if (!existing.has(candidate.toLowerCase())) return candidate;
+  }
+  return `${baseName} (${Date.now().toString(36).slice(-3)})`;
+}
+
+function buildBlankRubricDraft(existingNames: string[]): RubricInput {
+  const uid = Date.now().toString(36);
+  return {
+    name: uniqueRubricName('Custom QA Rubric', existingNames),
+    description: '',
+    isDefault: false,
+    brandIds: [],
+    groupIds: [],
+    excludeTags: [],
+    passScoreThreshold: 75,
+    criteria: [
+      {
+        id: `resolution_${uid}`,
+        kind: 'score',
+        label: 'Resolution accuracy',
+        instructions: 'Did the agent clearly and accurately resolve the customer issue?',
+        weight: 60,
+        levels: ['Poor', 'Below standard', 'Acceptable', 'Strong', 'Exceptional'],
+      },
+      {
+        id: `tone_${uid}`,
+        kind: 'score',
+        label: 'Tone & clarity',
+        instructions: 'Was the response empathetic, clear, and concise?',
+        weight: 40,
+        levels: ['Poor', 'Below standard', 'Acceptable', 'Strong', 'Exceptional'],
+      },
+    ],
+    piiConfig: {
+      enabled: true,
+      categories: {
+        credit_card: true,
+        gov_id: true,
+        ssn_national_id: true,
+        api_key_secret: true,
+        password_credentials: true,
+        bank_iban: true,
+      },
+      flagThreshold: 0.72,
+      autoRedactEnabled: false,
+      autoRedactAcknowledgedIrreversible: false,
+      autoRedactThreshold: 0.95,
+      imageResolution: 'high',
+    },
+    autoTagConfig: {
+      writeTagsToZendesk: true,
+      addInternalNoteOnPii: true,
+      passTag: 'rc_qa_pass',
+      reviewTag: 'rc_qa_review',
+      piiTag: 'rc_pii_exposed',
+      redactedTag: 'rc_pii_redacted',
+    },
+  };
 }
 
 function parseCsvList(value: string): string[] {
@@ -60,6 +147,7 @@ function serializeRubricState(
   if (!draft) return '';
   return JSON.stringify({
     name: draft.name,
+    isDefault: Boolean(draft.isDefault),
     passScoreThreshold: draft.passScoreThreshold,
     criteria: draft.criteria,
     piiConfig: draft.piiConfig,
@@ -71,6 +159,7 @@ function serializeRubricState(
 
 export function Dashboard({
   api,
+  initialOverview = null,
   activeTab,
   colorScheme,
   inZendesk = false,
@@ -78,11 +167,11 @@ export function Dashboard({
   onInspectTicket,
   onNotify,
 }: Props) {
-  const [overview, setOverview] = useState<OverviewDTO | null>(null);
+  const [overview, setOverview] = useState<OverviewDTO | null>(initialOverview);
   const [rubrics, setRubrics] = useState<RubricRecord[]>([]);
   const [templates, setTemplates] = useState<RubricInput[]>([]);
   const [billing, setBilling] = useState<BillingConfigDTO | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialOverview);
   const [error, setError] = useState<string | null>(null);
 
   // Queue redaction 2-step confirmation
@@ -97,11 +186,15 @@ export function Dashboard({
   const [groupIdsInput, setGroupIdsInput] = useState('');
   const [excludeTagsInput, setExcludeTagsInput] = useState('');
   const [expandedCritId, setExpandedCritId] = useState<string | null>(null);
+  const [selectedCritIds, setSelectedCritIds] = useState<string[]>([]);
   const [savingRubric, setSavingRubric] = useState(false);
   const [confirmDeleteRubric, setConfirmDeleteRubric] = useState(false);
   const [deletingRubric, setDeletingRubric] = useState(false);
   const [showAutoRedactConfirm, setShowAutoRedactConfirm] = useState(false);
+  const [pendingAutoRedactPct, setPendingAutoRedactPct] = useState(95);
   const [ackIrreversibleChecked, setAckIrreversibleChecked] = useState(false);
+  const [autoRedactConfirmText, setAutoRedactConfirmText] = useState('');
+  const selectAllCritRef = useRef<HTMLInputElement | null>(null);
 
   // Billing & export busy guards
   const [annualBilling, setAnnualBilling] = useState(true);
@@ -177,20 +270,34 @@ export function Dashboard({
     setExcludeTagsInput(eStr);
     setSavedSnapshot(id ? serializeRubricState(normalized, bStr, gStr, eStr) : '');
     setExpandedCritId(null);
+    setSelectedCritIds([]);
+    setConfirmDeleteRubric(false);
     setShowAutoRedactConfirm(false);
+    setAckIrreversibleChecked(false);
+    setAutoRedactConfirmText('');
   }
 
-  async function refreshAll() {
+  async function refreshAll(opts?: { skipOverview?: boolean }) {
     setLoading(true);
     setError(null);
     try {
       const [ov, rubRes, tplRes, billRes] = await Promise.all([
-        api.getOverview(),
+        opts?.skipOverview && overview ? Promise.resolve(overview) : api.getOverview(),
         api.listRubrics(),
         api.listTemplates(),
         api.getBillingConfig(),
       ]);
-      setOverview(ov);
+      const syncedOverview: OverviewDTO =
+        billRes.scheduledCancelAt !== undefined && ov
+          ? {
+              ...ov,
+              tenant: {
+                ...ov.tenant,
+                scheduledCancelAt: billRes.scheduledCancelAt,
+              },
+            }
+          : ov;
+      setOverview(syncedOverview);
       setRubrics(rubRes.rubrics);
       setTemplates(tplRes.templates);
       setBilling(billRes);
@@ -205,7 +312,7 @@ export function Dashboard({
   }
 
   useEffect(() => {
-    void refreshAll();
+    void refreshAll({ skipOverview: Boolean(initialOverview) });
     return () => {
       checkoutFocusCleanupRef.current?.();
       checkoutFocusCleanupRef.current = null;
@@ -230,6 +337,32 @@ export function Dashboard({
     () => (draft ? draft.criteria.reduce((sum, c) => sum + (Number(c.weight) || 0), 0) : 0),
     [draft],
   );
+
+  const rubricCharCount = useMemo(
+    () => (draft ? computeRubricTextLength(draft) : 0),
+    [draft],
+  );
+  const rubricOverCharLimit = rubricCharCount > MAX_RUBRIC_TOTAL_CHARS;
+  const rubricNearCharLimit = rubricCharCount >= Math.floor(MAX_RUBRIC_TOTAL_CHARS * 0.85);
+  const atRubricLimit = rubrics.length >= currentPlanDef.maxRubrics;
+
+  const activeSelectedCritIds = useMemo(() => {
+    if (!draft) return [];
+    const valid = new Set(draft.criteria.map((c) => c.id));
+    return selectedCritIds.filter((id) => valid.has(id));
+  }, [draft, selectedCritIds]);
+
+  const allCritSelected =
+    Boolean(draft) &&
+    draft!.criteria.length > 0 &&
+    activeSelectedCritIds.length === draft!.criteria.length;
+
+  useEffect(() => {
+    if (selectAllCritRef.current) {
+      selectAllCritRef.current.indeterminate =
+        activeSelectedCritIds.length > 0 && !allCritSelected;
+    }
+  }, [activeSelectedCritIds.length, allCritSelected]);
 
   const isRubricDirty = useMemo(() => {
     if (!draft) return false;
@@ -537,9 +670,12 @@ export function Dashboard({
     });
   }
 
-  async function openCustomerPortal() {
+  async function openCustomerPortal(message?: string) {
     if (openingPortal) return;
     setOpeningPortal(true);
+    if (message) {
+      onNotify(message);
+    }
     try {
       const { url } = await api.createPortalSession();
       window.open(url, '_blank', 'noopener,noreferrer');
@@ -548,6 +684,80 @@ export function Dashboard({
     } finally {
       setOpeningPortal(false);
     }
+  }
+
+  function handleStartNewRubric() {
+    if (atRubricLimit) {
+      onNotify(
+        `Your ${currentPlanDef.name} plan allows up to ${currentPlanDef.maxRubrics} rubric${
+          currentPlanDef.maxRubrics > 1 ? 's' : ''
+        }. Upgrade in Billing to create more.`,
+      );
+      return;
+    }
+    const fresh = buildBlankRubricDraft(rubrics.map((r) => r.name));
+    loadDraftFromRubric(fresh, null);
+    onNotify('Started a new unsaved rubric');
+  }
+
+  function handleStartFromTemplate(tpl: RubricInput) {
+    if (atRubricLimit) {
+      onNotify(
+        `Your ${currentPlanDef.name} plan allows up to ${currentPlanDef.maxRubrics} rubric${
+          currentPlanDef.maxRubrics > 1 ? 's' : ''
+        }. Upgrade in Billing to create more.`,
+      );
+      return;
+    }
+    const freshName = uniqueRubricName(
+      tpl.name,
+      rubrics.map((r) => r.name),
+    );
+    loadDraftFromRubric(
+      {
+        ...tpl,
+        name: freshName,
+        isDefault: false,
+        piiConfig: {
+          ...tpl.piiConfig,
+          autoRedactEnabled: false,
+          autoRedactAcknowledgedIrreversible: false,
+        },
+      },
+      null,
+    );
+    onNotify(`Started new rubric from ${tpl.name.split(' ')[0]} template`);
+  }
+
+  function handleDeleteCriterion(critId: string) {
+    if (!draft || draft.criteria.length <= 1) {
+      onNotify('A rubric must contain at least 1 criterion.');
+      return;
+    }
+    setDraft({
+      ...draft,
+      criteria: draft.criteria.filter((c) => c.id !== critId),
+    });
+    if (expandedCritId === critId) setExpandedCritId(null);
+    setSelectedCritIds((prev) => prev.filter((id) => id !== critId));
+  }
+
+  function handleBulkDeleteCriteria() {
+    if (!draft || activeSelectedCritIds.length === 0) return;
+    if (activeSelectedCritIds.length >= draft.criteria.length) {
+      onNotify('A rubric must keep at least 1 criterion. Deselect one before deleting.');
+      return;
+    }
+    const toRemove = new Set(activeSelectedCritIds);
+    const remaining = draft.criteria.filter((c) => !toRemove.has(c.id));
+    setDraft({ ...draft, criteria: remaining });
+    if (expandedCritId && toRemove.has(expandedCritId)) {
+      setExpandedCritId(null);
+    }
+    setSelectedCritIds([]);
+    onNotify(
+      `Removed ${toRemove.size} criteri${toRemove.size === 1 ? 'on' : 'a'}. Click Save changes to apply.`,
+    );
   }
 
   function addCriterion(kind: 'score' | 'noul') {
@@ -737,7 +947,13 @@ export function Dashboard({
                     </div>
 
                     <div className="kpi-cell">
-                      <div className="kpi-label">Monthly quota · {currentPlanDef.name}</div>
+                      <div className="kpi-label kpi-label-inline">
+                        <span>Monthly quota · {currentPlanDef.name}</span>
+                        <InfoTooltip
+                          label="Monthly quota details"
+                          text="Counts unique ticket evaluations each billing month. Re-scanning an unchanged ticket uses cached results at 0 quota."
+                        />
+                      </div>
                       <div className="kpi-value num">
                         {overview.tenant.monthlyTicketCount.toLocaleString()}
                         <span style={{ fontSize: 14, fontWeight: 500, color: 'var(--zd-fg-muted)' }}>
@@ -830,8 +1046,13 @@ export function Dashboard({
                                       </span>
                                     )}
                                   </td>
-                                  <td className="mono" style={{ fontSize: 12.5 }}>
-                                    #{f.attachmentId}
+                                  <td
+                                    className={f.attachmentId.startsWith('text') ? '' : 'mono'}
+                                    style={{ fontSize: 12.5 }}
+                                  >
+                                    {f.attachmentId.startsWith('text')
+                                      ? 'Conversation text'
+                                      : `#${f.attachmentId}`}
                                   </td>
                                   <td>
                                     <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
@@ -1013,36 +1234,56 @@ export function Dashboard({
               {activeTab === 'rubrics' && draft && (
                 <>
                   <div className="page-head">
-                    <h1 className="page-title">Rubrics</h1>
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                      <select
-                        className="select"
-                        style={{ width: 'auto', minWidth: 220 }}
-                        aria-label="Select rubric"
-                        value={editingId ?? '__new__'}
-                        onChange={(e) => {
-                          const selected = rubrics.find((r) => r.id === e.target.value);
-                          if (selected) loadDraftFromRubric(selected, selected.id);
-                        }}
-                      >
-                        {rubrics.map((r) => (
-                          <option key={r.id} value={r.id}>
-                            {r.name} {r.isDefault ? '(Default)' : ''}
-                          </option>
-                        ))}
-                        {!editingId && <option value="__new__">{draft.name} (Unsaved)</option>}
-                      </select>
-                      {isAdmin && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <h1 className="page-title">Rubrics</h1>
+                      <span className="badge badge-neutral num">
+                        {currentPlanDef.maxRubrics >= 100
+                          ? `${rubrics.length} active`
+                          : `${rubrics.length}/${currentPlanDef.maxRubrics}`}
+                      </span>
+                    </div>
+                    {isAdmin && (
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                         <button
                           type="button"
-                          className="btn btn-primary"
-                          disabled={savingRubric || !isRubricDirty}
+                          className="btn btn-secondary btn-sm"
+                          onClick={handleStartNewRubric}
+                        >
+                          <PlusIcon size={13} />
+                          New rubric
+                        </button>
+                        {isRubricDirty && editingId && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={savingRubric}
+                            onClick={() => {
+                              const currentSaved = rubrics.find((r) => r.id === editingId);
+                              if (currentSaved) {
+                                loadDraftFromRubric(currentSaved, currentSaved.id);
+                                onNotify('Discarded unsaved changes');
+                              }
+                            }}
+                          >
+                            Discard
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={savingRubric || !isRubricDirty || rubricOverCharLimit}
                           onClick={() => void handleSaveRubric()}
                         >
-                          {savingRubric ? 'Saving…' : isRubricDirty ? 'Save changes' : 'Saved'}
+                          {savingRubric
+                            ? 'Saving…'
+                            : !editingId
+                              ? 'Create rubric'
+                              : isRubricDirty
+                                ? 'Save changes'
+                                : 'Saved'}
                         </button>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
 
                   {!isAdmin && (
@@ -1055,38 +1296,118 @@ export function Dashboard({
                   )}
 
                   <section className="surface">
-                    {/* Templates Strip (Admin only) */}
-                    {isAdmin && (
-                      <div className="surface-head">
-                        <span
-                          style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--zd-fg-subtle)' }}
-                        >
-                          Templates
-                        </span>
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                          {templates.map((tpl) => (
+                    {/* Rubric Switcher Bar */}
+                    <div className="rubric-switcher-bar">
+                      {rubrics.length <= 6 ? (
+                        <div className="rubric-pill-list" role="tablist" aria-label="Workspace rubrics">
+                          {rubrics.map((r) => {
+                            const active = editingId === r.id;
+                            return (
+                              <button
+                                key={r.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={active}
+                                className={`rubric-pill ${active ? 'active' : ''}`}
+                                onClick={() => loadDraftFromRubric(r, r.id)}
+                              >
+                                <span className="rubric-pill-name">{r.name}</span>
+                                {r.isDefault && <span className="rubric-pill-tag">Default</span>}
+                              </button>
+                            );
+                          })}
+                          {!editingId && (
                             <button
-                              key={tpl.name}
                               type="button"
-                              className="btn btn-secondary btn-xs"
-                              onClick={() => {
-                                loadDraftFromRubric({ ...tpl, isDefault: false }, null);
-                                onNotify(`Loaded ${tpl.name.split(' ')[0]} template`);
-                              }}
+                              role="tab"
+                              aria-selected={true}
+                              className="rubric-pill active draft"
                             >
-                              <PlusIcon size={12} />
-                              {tpl.name.split(' ')[0]}
+                              <span className="rubric-pill-name">{draft.name || 'Untitled rubric'}</span>
+                              <span className="rubric-pill-tag">Unsaved</span>
                             </button>
-                          ))}
+                          )}
                         </div>
-                      </div>
-                    )}
+                      ) : (
+                        <select
+                          className="select"
+                          style={{ width: 'auto', minWidth: 240 }}
+                          aria-label="Select rubric"
+                          value={editingId ?? '__new__'}
+                          onChange={(e) => {
+                            const selected = rubrics.find((r) => r.id === e.target.value);
+                            if (selected) loadDraftFromRubric(selected, selected.id);
+                          }}
+                        >
+                          {rubrics.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.name} {r.isDefault ? '(Default)' : ''}
+                            </option>
+                          ))}
+                          {!editingId && <option value="__new__">{draft.name} (Unsaved)</option>}
+                        </select>
+                      )}
+
+                      {isAdmin && (
+                        <div className="rubric-templates-wrap">
+                          <span className="rubric-templates-label">
+                            New from template
+                            <InfoTooltip
+                              label="Templates info"
+                              text="Starts a new unsaved rubric pre-filled with industry criteria without overwriting existing rubrics."
+                            />
+                          </span>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            {templates.map((tpl) => (
+                              <button
+                                key={tpl.name}
+                                type="button"
+                                className="btn btn-secondary btn-xs"
+                                onClick={() => handleStartFromTemplate(tpl)}
+                              >
+                                <PlusIcon size={12} />
+                                {tpl.name.split(' ')[0]}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
 
                     {/* Section 1: General */}
                     <div className="surface-section">
-                      <h2 className="section-heading" style={{ marginBottom: 12 }}>
-                        General
-                      </h2>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 10,
+                          marginBottom: 12,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <h2 className="section-heading">General</h2>
+                        {isAdmin &&
+                          (draft.isDefault && editingId ? (
+                            <span className="badge badge-pass">Default fallback rubric</span>
+                          ) : (
+                            <label className="inline-switch-label">
+                              <span className="switch">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(draft.isDefault)}
+                                  onChange={(e) =>
+                                    setDraft({ ...draft, isDefault: e.target.checked })
+                                  }
+                                />
+                                <span className="switch-track">
+                                  <span className="switch-thumb" />
+                                </span>
+                              </span>
+                              <span>Set as workspace default</span>
+                            </label>
+                          ))}
+                      </div>
                       <div className="field-grid">
                         <div className="field">
                           <label htmlFor="rubric-name">Rubric name</label>
@@ -1100,7 +1421,13 @@ export function Dashboard({
                           />
                         </div>
                         <div className="field">
-                          <label htmlFor="rubric-threshold">Pass threshold (0–100)</label>
+                          <label htmlFor="rubric-threshold" className="label-with-tip">
+                            <span>Pass threshold (0–100)</span>
+                            <InfoTooltip
+                              label="Pass threshold info"
+                              text="Minimum weighted score required for a ticket to pass QA. Any triggered critical compliance fail overrides the pass status."
+                            />
+                          </label>
                           <input
                             id="rubric-threshold"
                             type="number"
@@ -1132,7 +1459,13 @@ export function Dashboard({
                         <div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                             <h2 className="section-heading">
-                              Criteria ({draft.criteria.length}/{currentPlanDef.maxCriteriaPerRubric})
+                              <span>
+                                Criteria ({draft.criteria.length}/{currentPlanDef.maxCriteriaPerRubric})
+                              </span>
+                              <InfoTooltip
+                                label="Criteria weights info"
+                                text="All criteria are evaluated together in one pass. Weights determine each criterion's share of the overall score (recommended total: 100%)."
+                              />
                             </h2>
                             <span
                               className={`badge num ${
@@ -1141,9 +1474,29 @@ export function Dashboard({
                             >
                               Total: {totalWeight}%
                             </span>
+                            <span
+                              className={`badge num ${
+                                rubricOverCharLimit
+                                  ? 'badge-danger'
+                                  : rubricNearCharLimit
+                                    ? 'badge-warn'
+                                    : 'badge-neutral'
+                              }`}
+                              title="Total instruction characters across this rubric"
+                            >
+                              {rubricCharCount.toLocaleString()} / {MAX_RUBRIC_TOTAL_CHARS.toLocaleString()} chars
+                            </span>
                           </div>
                           <p className="section-desc">
-                            Scored in a single automated evaluation pass.
+                            {rubricOverCharLimit ? (
+                              <span style={{ color: 'var(--zd-danger-fg)', fontWeight: 500 }}>
+                                Exceeds the {MAX_RUBRIC_TOTAL_CHARS.toLocaleString()}-character limit by{' '}
+                                {(rubricCharCount - MAX_RUBRIC_TOTAL_CHARS).toLocaleString()} chars.
+                                Trim criterion instructions to save.
+                              </span>
+                            ) : (
+                              'Scored in a single automated evaluation pass.'
+                            )}
                           </p>
                         </div>
                         {isAdmin && (
@@ -1168,31 +1521,117 @@ export function Dashboard({
                         )}
                       </div>
 
+                      {isAdmin && draft.criteria.length > 1 && (
+                        <div className="crit-bulk-bar">
+                          <label className="crit-select-all">
+                            <input
+                              ref={selectAllCritRef}
+                              type="checkbox"
+                              checked={allCritSelected}
+                              onChange={(e) => {
+                                setSelectedCritIds(
+                                  e.target.checked ? draft.criteria.map((c) => c.id) : [],
+                                );
+                              }}
+                            />
+                            <span className="num">
+                              {activeSelectedCritIds.length > 0
+                                ? `${activeSelectedCritIds.length} selected`
+                                : 'Select all'}
+                            </span>
+                          </label>
+
+                          {activeSelectedCritIds.length > 0 && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-xs"
+                                onClick={() => setSelectedCritIds([])}
+                              >
+                                Clear
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-danger-subtle btn-xs"
+                                onClick={handleBulkDeleteCriteria}
+                              >
+                                <TrashIcon size={12} />
+                                Delete selected ({activeSelectedCritIds.length})
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                       <div className="crit-accordion">
                         {draft.criteria.map((c, idx) => {
                           const isOpen = expandedCritId === c.id;
+                          const isSelected = activeSelectedCritIds.includes(c.id);
                           return (
-                            <div key={c.id} className="crit-row">
-                              <button
-                                type="button"
-                                className="crit-row-trigger"
-                                aria-expanded={isOpen}
-                                onClick={() => setExpandedCritId(isOpen ? null : c.id)}
-                              >
-                                <span className="crit-row-left">
-                                  <span className="crit-row-name">{c.label || 'Untitled criterion'}</span>
-                                  <span className="badge badge-neutral">
-                                    {c.kind === 'score' ? '0–4' : 'Yes/No'}
+                            <div
+                              key={c.id}
+                              className={`crit-row ${isSelected ? 'selected' : ''}`}
+                            >
+                              <div className="crit-row-head">
+                                {isAdmin && draft.criteria.length > 1 && (
+                                  <label
+                                    className="crit-check-wrap"
+                                    aria-label={`Select ${c.label || 'criterion'}`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={isSelected}
+                                      onChange={(e) => {
+                                        setSelectedCritIds((prev) =>
+                                          e.target.checked
+                                            ? [...prev, c.id]
+                                            : prev.filter((id) => id !== c.id),
+                                        );
+                                      }}
+                                    />
+                                  </label>
+                                )}
+
+                                <button
+                                  type="button"
+                                  className="crit-row-trigger"
+                                  aria-expanded={isOpen}
+                                  onClick={() => setExpandedCritId(isOpen ? null : c.id)}
+                                >
+                                  <span className="crit-row-left">
+                                    <span className="crit-row-name">
+                                      {c.label || 'Untitled criterion'}
+                                    </span>
+                                    <span className="badge badge-neutral">
+                                      {c.kind === 'score' ? '0–4' : 'Yes/No'}
+                                    </span>
+                                    {c.kind === 'noul' && c.criticalFail && (
+                                      <span className="badge badge-danger">Critical</span>
+                                    )}
                                   </span>
-                                  {c.kind === 'noul' && c.criticalFail && (
-                                    <span className="badge badge-danger">Critical</span>
-                                  )}
-                                </span>
-                                <span className="crit-row-right">
-                                  <span className="crit-row-weight num">{c.weight}%</span>
-                                  <ChevronIcon size={14} rotated={isOpen} />
-                                </span>
-                              </button>
+                                  <span className="crit-row-right">
+                                    <span className="crit-row-weight num">{c.weight}%</span>
+                                    <ChevronIcon size={14} rotated={isOpen} />
+                                  </span>
+                                </button>
+
+                                {isAdmin && (
+                                  <button
+                                    type="button"
+                                    className="crit-row-del"
+                                    disabled={draft.criteria.length <= 1}
+                                    aria-label={`Delete ${c.label || 'criterion'}`}
+                                    title={
+                                      draft.criteria.length <= 1
+                                        ? 'A rubric requires at least 1 criterion'
+                                        : `Delete ${c.label || 'criterion'}`
+                                    }
+                                    onClick={() => handleDeleteCriterion(c.id)}
+                                  >
+                                    <TrashIcon size={14} />
+                                  </button>
+                                )}
+                              </div>
 
                               {isOpen && (
                                 <div className="crit-row-body">
@@ -1213,42 +1652,29 @@ export function Dashboard({
                                     </div>
                                     <div className="field">
                                       <label>Weight (%)</label>
-                                      <div style={{ display: 'flex', gap: 8 }}>
-                                        <input
-                                          type="number"
-                                          min={1}
-                                          max={100}
-                                          className="input mono"
-                                          disabled={!isAdmin}
-                                          value={c.weight}
-                                          onChange={(e) => {
-                                            const next = [...draft.criteria];
-                                            next[idx] = { ...c, weight: Number(e.target.value) };
-                                            setDraft({ ...draft, criteria: next });
-                                          }}
-                                        />
-                                        {isAdmin && draft.criteria.length > 1 && (
-                                          <button
-                                            type="button"
-                                            className="btn btn-ghost btn-sm"
-                                            aria-label={`Remove ${c.label}`}
-                                            onClick={() => {
-                                              setDraft({
-                                                ...draft,
-                                                criteria: draft.criteria.filter((_, i) => i !== idx),
-                                              });
-                                              setExpandedCritId(null);
-                                            }}
-                                          >
-                                            <TrashIcon size={14} />
-                                          </button>
-                                        )}
-                                      </div>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        max={100}
+                                        className="input mono"
+                                        disabled={!isAdmin}
+                                        value={c.weight}
+                                        onChange={(e) => {
+                                          const next = [...draft.criteria];
+                                          next[idx] = { ...c, weight: Number(e.target.value) };
+                                          setDraft({ ...draft, criteria: next });
+                                        }}
+                                      />
                                     </div>
                                   </div>
 
                                   <div className="field">
-                                    <label>Evaluation instruction</label>
+                                    <div className="field-label-row">
+                                      <label>Evaluation instruction</label>
+                                      <span className="field-hint num">
+                                        {c.instructions.length}/600
+                                      </span>
+                                    </div>
                                     <textarea
                                       className="textarea"
                                       maxLength={600}
@@ -1302,7 +1728,13 @@ export function Dashboard({
 
                     {/* Section 3: PII Guardrail (Clean Toggle Switches) */}
                     <div className="surface-section">
-                      <h2 className="section-heading">PII guardrail</h2>
+                      <h2 className="section-heading">
+                        <span>PII guardrail</span>
+                        <InfoTooltip
+                          label="PII guardrail info"
+                          text="Scans ticket attachments and conversation text in ephemeral memory for sensitive data. Original content is never stored."
+                        />
+                      </h2>
                       <p className="section-desc" style={{ marginBottom: 14 }}>
                         Attachments are inspected in ephemeral memory and never stored.
                       </p>
@@ -1344,163 +1776,270 @@ export function Dashboard({
 
                       <div className="field-grid">
                         <div>
-                          <label
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 10,
-                              fontSize: 13.5,
-                              fontWeight: 600,
-                              cursor:
-                                isAdmin && currentPlanDef.autoRedact ? 'pointer' : 'not-allowed',
-                            }}
-                          >
-                            <span className="switch">
-                              <input
-                                type="checkbox"
-                                disabled={!isAdmin || !currentPlanDef.autoRedact}
-                                checked={draft.piiConfig.autoRedactEnabled}
-                                onChange={(e) => {
-                                  if (e.target.checked) {
-                                    setAckIrreversibleChecked(false);
-                                    setShowAutoRedactConfirm(true);
-                                  } else {
-                                    setShowAutoRedactConfirm(false);
-                                    setDraft({
-                                      ...draft,
-                                      piiConfig: {
-                                        ...draft.piiConfig,
-                                        autoRedactEnabled: false,
-                                        autoRedactAcknowledgedIrreversible: false,
-                                      },
-                                    });
-                                  }
-                                }}
-                              />
-                              <span className="switch-track">
-                                <span className="switch-thumb" />
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <label
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 10,
+                                fontSize: 13.5,
+                                fontWeight: 600,
+                                cursor:
+                                  isAdmin && currentPlanDef.autoRedact ? 'pointer' : 'not-allowed',
+                              }}
+                            >
+                              <span className="switch">
+                                <input
+                                  type="checkbox"
+                                  disabled={!isAdmin || !currentPlanDef.autoRedact}
+                                  checked={draft.piiConfig.autoRedactEnabled}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      const initPct = Math.min(
+                                        99,
+                                        Math.max(
+                                          95,
+                                          Math.round(draft.piiConfig.autoRedactThreshold * 100),
+                                        ),
+                                      );
+                                      setPendingAutoRedactPct(initPct);
+                                      setAckIrreversibleChecked(false);
+                                      setAutoRedactConfirmText('');
+                                      setShowAutoRedactConfirm(true);
+                                    } else {
+                                      setShowAutoRedactConfirm(false);
+                                      setAckIrreversibleChecked(false);
+                                      setAutoRedactConfirmText('');
+                                      setDraft({
+                                        ...draft,
+                                        piiConfig: {
+                                          ...draft.piiConfig,
+                                          autoRedactEnabled: false,
+                                          autoRedactAcknowledgedIrreversible: false,
+                                        },
+                                      });
+                                    }
+                                  }}
+                                />
+                                <span className="switch-track">
+                                  <span className="switch-thumb" />
+                                </span>
                               </span>
-                            </span>
-                            <span>Auto-redact PII attachments</span>
-                            {!currentPlanDef.autoRedact && (
-                              <span className="badge badge-tier">
-                                <LockIcon size={10} />
-                                Growth
-                              </span>
-                            )}
-                          </label>
+                              <span>Auto-redact PII attachments</span>
+                              {!currentPlanDef.autoRedact && (
+                                <span className="badge badge-tier">
+                                  <LockIcon size={10} />
+                                  Growth
+                                </span>
+                              )}
+                            </label>
+                            <InfoTooltip
+                              label="Auto-redact info"
+                              text="Opt-in only. Permanently deletes matching Zendesk attachments when both detection probability and confidence are at least 95%."
+                            />
+                          </div>
                           <p className="field-hint" style={{ margin: '6px 0 0' }}>
                             Off by default. Requires &ge;95% probability and confidence.
                           </p>
 
-                          {isAdmin && showAutoRedactConfirm && (
-                            <div
-                              className="danger-box"
-                              role="alertdialog"
-                              aria-label="Confirm irreversible auto-redaction"
-                            >
+                          {isAdmin && showAutoRedactConfirm && (() => {
+                            const expectedPhrase = `AUTO-REDACT ${pendingAutoRedactPct}%`;
+                            const phraseMatches =
+                              autoRedactConfirmText.trim().toUpperCase() === expectedPhrase;
+                            return (
                               <div
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: 6,
-                                  color: 'var(--zd-danger-fg)',
-                                  fontWeight: 700,
-                                  fontSize: 13,
-                                  marginBottom: 6,
-                                }}
+                                className="danger-box"
+                                role="alertdialog"
+                                aria-label="Confirm irreversible auto-redaction"
                               >
-                                <ShieldAlertIcon size={15} />
-                                Permanent attachment deletion
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                    color: 'var(--zd-danger-fg)',
+                                    fontWeight: 700,
+                                    fontSize: 13,
+                                    marginBottom: 10,
+                                  }}
+                                >
+                                  <ShieldAlertIcon size={15} />
+                                  Permanent attachment deletion
+                                </div>
+
+                                <div className="autoredact-threshold-step">
+                                  <div className="autoredact-step-label">
+                                    1. Choose probability threshold (95%–99%)
+                                  </div>
+                                  <div className="autoredact-threshold-controls">
+                                    <div className="autoredact-presets" role="group" aria-label="Threshold presets">
+                                      {[95, 97, 99].map((pct) => (
+                                        <button
+                                          key={pct}
+                                          type="button"
+                                          className={`autoredact-preset-btn num ${
+                                            pendingAutoRedactPct === pct ? 'active' : ''
+                                          }`}
+                                          onClick={() => setPendingAutoRedactPct(pct)}
+                                        >
+                                          {pct}%
+                                        </button>
+                                      ))}
+                                    </div>
+                                    <div className="autoredact-pct-input-wrap">
+                                      <input
+                                        type="number"
+                                        min={95}
+                                        max={99}
+                                        step={1}
+                                        aria-label="Auto-redact probability threshold percentage"
+                                        className="input mono"
+                                        style={{ width: 76, minHeight: 30, padding: '4px 8px' }}
+                                        value={pendingAutoRedactPct}
+                                        onChange={(e) => {
+                                          const raw = Math.round(Number(e.target.value));
+                                          if (!Number.isNaN(raw)) {
+                                            setPendingAutoRedactPct(
+                                              Math.min(99, Math.max(95, raw)),
+                                            );
+                                          }
+                                        }}
+                                      />
+                                      <span className="field-hint mono">%</span>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <p style={{ margin: '0 0 10px', fontSize: 12.5 }}>
+                                  Auto-Redact permanently removes matching attachments whenever
+                                  probability &ge;{' '}
+                                  <span className="mono" style={{ fontWeight: 700 }}>
+                                    {pendingAutoRedactPct}%
+                                  </span>{' '}
+                                  and confidence &ge;{' '}
+                                  <span className="mono" style={{ fontWeight: 700 }}>
+                                    95%
+                                  </span>
+                                  . Redacted files <strong>cannot be restored</strong>.
+                                </p>
+
+                                <label
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'flex-start',
+                                    gap: 8,
+                                    fontSize: 12.5,
+                                    fontWeight: 600,
+                                    marginBottom: 10,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={ackIrreversibleChecked}
+                                    onChange={(e) => setAckIrreversibleChecked(e.target.checked)}
+                                  />
+                                  I confirm as an admin that automated deletion is permanent and
+                                  irreversible.
+                                </label>
+
+                                <div className="field" style={{ marginBottom: 12 }}>
+                                  <label htmlFor="autoredact-confirm-phrase">
+                                    2. Type <span className="mono">{expectedPhrase}</span> to confirm
+                                  </label>
+                                  <input
+                                    id="autoredact-confirm-phrase"
+                                    className="input mono"
+                                    autoComplete="off"
+                                    spellCheck={false}
+                                    placeholder={expectedPhrase}
+                                    value={autoRedactConfirmText}
+                                    onChange={(e) => setAutoRedactConfirmText(e.target.value)}
+                                  />
+                                </div>
+
+                                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger btn-sm"
+                                    disabled={!ackIrreversibleChecked || !phraseMatches}
+                                    onClick={() => {
+                                      setDraft({
+                                        ...draft,
+                                        piiConfig: {
+                                          ...draft.piiConfig,
+                                          autoRedactEnabled: true,
+                                          autoRedactAcknowledgedIrreversible: true,
+                                          autoRedactThreshold: Number(
+                                            (pendingAutoRedactPct / 100).toFixed(2),
+                                          ),
+                                        },
+                                      });
+                                      setShowAutoRedactConfirm(false);
+                                      setAutoRedactConfirmText('');
+                                      onNotify(
+                                        `Auto-Redact enabled at >=${pendingAutoRedactPct}%. Click Save changes to apply.`,
+                                      );
+                                    }}
+                                  >
+                                    Enable Auto-Redact
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => {
+                                      setShowAutoRedactConfirm(false);
+                                      setAutoRedactConfirmText('');
+                                    }}
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
                               </div>
-                              <p style={{ margin: '0 0 10px', fontSize: 12.5 }}>
-                                Auto-Redact permanently removes matching attachments whenever
-                                probability &ge;{' '}
-                                <span className="mono">
-                                  {Math.max(0.95, draft.piiConfig.autoRedactThreshold).toFixed(2)}
-                                </span>{' '}
-                                and confidence &ge; <span className="mono">0.95</span>. Redacted
-                                files <strong>cannot be restored</strong>.
-                              </p>
-                              <label
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'flex-start',
-                                  gap: 8,
-                                  fontSize: 12.5,
-                                  fontWeight: 600,
-                                  marginBottom: 12,
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={ackIrreversibleChecked}
-                                  onChange={(e) => setAckIrreversibleChecked(e.target.checked)}
+                            );
+                          })()}
+
+                          {draft.piiConfig.autoRedactEnabled && (
+                            <div className="field" style={{ marginTop: 12, maxWidth: 220 }}>
+                              <label htmlFor="auto-redact-threshold" className="label-with-tip">
+                                <span>Threshold (95%–99%)</span>
+                                <InfoTooltip
+                                  label="Auto-redact threshold info"
+                                  text="Minimum detection probability required before an attachment is automatically redacted. Confidence must also be >= 95%."
                                 />
-                                I confirm as an admin that automated deletion is permanent and
-                                irreversible.
                               </label>
-                              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                                <button
-                                  type="button"
-                                  className="btn btn-danger btn-sm"
-                                  disabled={!ackIrreversibleChecked}
-                                  onClick={() => {
+                              <div className="autoredact-pct-input-wrap">
+                                <input
+                                  id="auto-redact-threshold"
+                                  type="number"
+                                  min={95}
+                                  max={99}
+                                  step={1}
+                                  className="input mono"
+                                  disabled={!isAdmin}
+                                  value={Math.min(
+                                    99,
+                                    Math.max(
+                                      95,
+                                      Math.round(draft.piiConfig.autoRedactThreshold * 100),
+                                    ),
+                                  )}
+                                  onChange={(e) => {
+                                    const pct = Math.min(
+                                      99,
+                                      Math.max(95, Math.round(Number(e.target.value) || 95)),
+                                    );
                                     setDraft({
                                       ...draft,
                                       piiConfig: {
                                         ...draft.piiConfig,
-                                        autoRedactEnabled: true,
-                                        autoRedactAcknowledgedIrreversible: true,
-                                        autoRedactThreshold: Math.max(
-                                          0.95,
-                                          draft.piiConfig.autoRedactThreshold,
-                                        ),
+                                        autoRedactThreshold: Number((pct / 100).toFixed(2)),
                                       },
                                     });
-                                    setShowAutoRedactConfirm(false);
-                                    onNotify('Auto-Redact enabled. Click Save changes to apply.');
                                   }}
-                                >
-                                  Enable Auto-Redact
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary btn-sm"
-                                  onClick={() => setShowAutoRedactConfirm(false)}
-                                >
-                                  Cancel
-                                </button>
+                                />
+                                <span className="field-hint mono">%</span>
                               </div>
-                            </div>
-                          )}
-
-                          {draft.piiConfig.autoRedactEnabled && (
-                            <div className="field" style={{ marginTop: 12, maxWidth: 220 }}>
-                              <label htmlFor="auto-redact-threshold">Threshold (0.95–0.99)</label>
-                              <input
-                                id="auto-redact-threshold"
-                                type="number"
-                                min={0.95}
-                                max={0.99}
-                                step={0.01}
-                                className="input mono"
-                                disabled={!isAdmin}
-                                value={Math.max(0.95, draft.piiConfig.autoRedactThreshold)}
-                                onChange={(e) =>
-                                  setDraft({
-                                    ...draft,
-                                    piiConfig: {
-                                      ...draft.piiConfig,
-                                      autoRedactThreshold: Math.min(
-                                        0.99,
-                                        Math.max(0.95, Number(e.target.value) || 0.95),
-                                      ),
-                                    },
-                                  })
-                                }
-                              />
                             </div>
                           )}
                         </div>
@@ -1538,7 +2077,13 @@ export function Dashboard({
                       </h2>
 
                       <div className="field" style={{ marginBottom: 16, maxWidth: 480 }}>
-                        <label htmlFor="rubric-exclude-tags">Exclude tags</label>
+                        <label htmlFor="rubric-exclude-tags" className="label-with-tip">
+                          <span>Exclude tags</span>
+                          <InfoTooltip
+                            label="Exclude tags info"
+                            text="Tickets carrying any of these Zendesk tags are skipped automatically without consuming monthly quota."
+                          />
+                        </label>
                         <input
                           id="rubric-exclude-tags"
                           className="input mono"
@@ -1556,6 +2101,10 @@ export function Dashboard({
                         <div className="scale-gate-head">
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                             <strong style={{ fontSize: 13.5 }}>Multi-Brand &amp; Group Routing</strong>
+                            <InfoTooltip
+                              label="Routing priority info"
+                              text="Assign specific rubrics to Zendesk Brand or Group IDs. Matching order: Brand + Group, Brand, Group, then Default."
+                            />
                             <span className="badge badge-tier">
                               {!currentPlanDef.multiBrand && <LockIcon size={10} />}
                               Scale
@@ -2180,166 +2729,264 @@ export function Dashboard({
                   </section>
 
                   {/* Flat-Rate Plans */}
-                  <section className="surface">
-                    <div className="surface-head">
-                      <div>
-                        <h2 className="surface-title">Plans</h2>
-                        <div style={{ fontSize: 12.5, color: 'var(--zd-fg-subtle)', marginTop: 2 }}>
-                          Unlimited agents · Billed via Paddle (Merchant of Record)
-                        </div>
-                      </div>
+                  {(() => {
+                    const effectiveScheduledCancelAt =
+                      billing.scheduledCancelAt ?? overview.tenant.scheduledCancelAt ?? null;
+                    const scheduledCancelLabel = formatCalendarDate(effectiveScheduledCancelAt);
+                    const hasActivePaidSub =
+                      billing.currentTier !== 'free' && billing.hasPortalAccess;
 
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                        <div className="segmented" role="group" aria-label="Billing interval">
-                          <button
-                            type="button"
-                            className={`segmented-btn ${!annualBilling ? 'active' : ''}`}
-                            onClick={() => setAnnualBilling(false)}
-                          >
-                            Monthly
-                          </button>
-                          <button
-                            type="button"
-                            className={`segmented-btn ${annualBilling ? 'active' : ''}`}
-                            onClick={() => setAnnualBilling(true)}
-                          >
-                            Annual · Save 15%
-                          </button>
-                        </div>
-
-                        {canManageBilling && billing.hasPortalAccess && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            disabled={openingPortal}
-                            onClick={() => void openCustomerPortal()}
-                          >
-                            {openingPortal ? 'Opening…' : 'Manage subscription'}
-                            <ExternalIcon size={12} />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="surface-body">
-                      <div className="pricing-grid">
-                        {(['free', 'starter', 'growth', 'scale'] as PlanTier[]).map((tier) => {
-                          const p = billing.plans[tier];
-                          const isCurrent = billing.currentTier === tier;
-                          const displayPrice = annualBilling ? p.annualMonthlyUsd : p.monthlyUsd;
-                          const annualTotal = p.annualMonthlyUsd * 12;
-
-                          return (
+                    return (
+                      <section className="surface">
+                        <div className="surface-head">
+                          <div>
+                            <h2 className="surface-title">
+                              <span>Plans</span>
+                              <InfoTooltip
+                                label="Billing & plan switching info"
+                                text="Plan changes, invoices, payment methods, and cancellations are managed in the billing portal so you never get billed twice."
+                              />
+                            </h2>
                             <div
-                              key={tier}
-                              className={`plan-col ${tier === 'growth' ? 'featured' : ''}`}
+                              style={{ fontSize: 12.5, color: 'var(--zd-fg-subtle)', marginTop: 2 }}
                             >
-                              <div
-                                style={{
-                                  display: 'flex',
-                                  justifyContent: 'space-between',
-                                  alignItems: 'center',
-                                  gap: 6,
-                                }}
-                              >
-                                <strong style={{ fontSize: 15 }}>{p.name}</strong>
-                                {isCurrent ? (
-                                  <span className="badge badge-pass">Current</span>
-                                ) : tier === 'growth' ? (
-                                  <span className="badge badge-tier">Recommended</span>
-                                ) : null}
-                              </div>
-
-                              <div className="plan-price num">
-                                ${displayPrice}
-                                <span
-                                  style={{
-                                    fontSize: 13,
-                                    fontWeight: 500,
-                                    color: 'var(--zd-fg-muted)',
-                                  }}
-                                >
-                                  /mo
-                                </span>
-                              </div>
-                              <div className="plan-billing-note num">
-                                {tier === 'free'
-                                  ? 'Free forever'
-                                  : annualBilling
-                                    ? `Billed annually ($${annualTotal.toLocaleString()}/yr)`
-                                    : 'Billed monthly'}
-                              </div>
-
-                              <ul className="plan-features">
-                                <li>
-                                  <CheckIcon size={14} />
-                                  <span>
-                                    <strong className="num">
-                                      {p.monthlyTicketLimit.toLocaleString()}
-                                    </strong>{' '}
-                                    tickets/month
-                                  </span>
-                                </li>
-                                <li>
-                                  <CheckIcon size={14} />
-                                  <span>Unlimited agents</span>
-                                </li>
-                                <li>
-                                  <CheckIcon size={14} />
-                                  <span>
-                                    {p.maxRubrics >= 100
-                                      ? 'Unlimited rubrics'
-                                      : `${p.maxRubrics} custom rubric${p.maxRubrics > 1 ? 's' : ''}`}
-                                  </span>
-                                </li>
-                                <li>
-                                  <CheckIcon size={14} />
-                                  <span>
-                                    {p.autoRedact
-                                      ? 'Opt-in Auto-Redact + 1-click scrub'
-                                      : 'PII flagging + 1-click scrub'}
-                                  </span>
-                                </li>
-                                {p.csvExport && (
-                                  <li>
-                                    <CheckIcon size={14} />
-                                    <span>CSV export</span>
-                                  </li>
-                                )}
-                                {p.multiBrand && (
-                                  <li>
-                                    <CheckIcon size={14} />
-                                    <span>Multi-Brand &amp; Group routing</span>
-                                  </li>
-                                )}
-                              </ul>
-
-                              {tier === 'free' ? (
-                                <button type="button" className="btn btn-secondary" disabled>
-                                  {isCurrent ? 'Active plan' : 'Included'}
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className={`btn ${
-                                    tier === 'growth' ? 'btn-primary' : 'btn-secondary'
-                                  }`}
-                                  disabled={isCurrent || !canManageBilling}
-                                  onClick={() => openPaddleCheckout(tier)}
-                                >
-                                  {isCurrent
-                                    ? 'Current plan'
-                                    : canManageBilling
-                                      ? `Upgrade to ${p.name}`
-                                      : 'Admin only'}
-                                </button>
-                              )}
+                              {hasActivePaidSub
+                                ? 'Plan switches and cancellations open in your billing portal to prevent duplicate subscriptions.'
+                                : 'Unlimited agents · Billed via Paddle (Merchant of Record)'}
                             </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </section>
+                          </div>
+
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 10,
+                              flexWrap: 'wrap',
+                            }}
+                          >
+                            <div className="segmented" role="group" aria-label="Billing interval">
+                              <button
+                                type="button"
+                                className={`segmented-btn ${!annualBilling ? 'active' : ''}`}
+                                onClick={() => setAnnualBilling(false)}
+                              >
+                                Monthly
+                              </button>
+                              <button
+                                type="button"
+                                className={`segmented-btn ${annualBilling ? 'active' : ''}`}
+                                onClick={() => setAnnualBilling(true)}
+                              >
+                                Annual · Save 15%
+                              </button>
+                            </div>
+
+                            {canManageBilling && billing.hasPortalAccess && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                disabled={openingPortal}
+                                onClick={() => void openCustomerPortal()}
+                              >
+                                {openingPortal ? 'Opening…' : 'Manage subscription'}
+                                <ExternalIcon size={12} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {scheduledCancelLabel && billing.currentTier !== 'free' && (
+                          <div className="billing-cancel-banner" role="status">
+                            <div className="billing-cancel-copy">
+                              <span className="badge badge-warn">Cancels {scheduledCancelLabel}</span>
+                              <span>
+                                Your{' '}
+                                <strong>{billing.plans[billing.currentTier].name}</strong> plan stays
+                                active through{' '}
+                                <strong className="num">{scheduledCancelLabel}</strong> and will not
+                                auto-renew.
+                              </span>
+                            </div>
+                            {canManageBilling && billing.hasPortalAccess && (
+                              <button
+                                type="button"
+                                className="btn-link"
+                                style={{ fontSize: 12.5 }}
+                                disabled={openingPortal}
+                                onClick={() =>
+                                  void openCustomerPortal(
+                                    'Opening billing portal to review or resume your subscription…',
+                                  )
+                                }
+                              >
+                                Resume or manage
+                                <ExternalIcon size={11} />
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="surface-body">
+                          <div className="pricing-grid">
+                            {(['free', 'starter', 'growth', 'scale'] as PlanTier[]).map((tier) => {
+                              const p = billing.plans[tier];
+                              const isCurrent = billing.currentTier === tier;
+                              const isUpgrade = TIER_RANK[tier] > TIER_RANK[billing.currentTier];
+                              const displayPrice = annualBilling
+                                ? p.annualMonthlyUsd
+                                : p.monthlyUsd;
+                              const annualTotal = p.annualMonthlyUsd * 12;
+
+                              let actionLabel = `Upgrade to ${p.name}`;
+                              let actionDisabled = false;
+                              let actionCls = 'btn-secondary';
+                              let actionHandler: (() => void) | undefined;
+
+                              if (isCurrent) {
+                                actionLabel = 'Current plan';
+                                actionDisabled = true;
+                              } else if (!canManageBilling) {
+                                actionLabel = 'Admin only';
+                                actionDisabled = true;
+                              } else if (hasActivePaidSub) {
+                                if (tier === 'free') {
+                                  actionLabel = 'Downgrade to Free';
+                                  actionDisabled = openingPortal;
+                                  actionHandler = () =>
+                                    void openCustomerPortal(
+                                      'Opening billing portal to cancel or downgrade to Free…',
+                                    );
+                                } else {
+                                  actionLabel = isUpgrade
+                                    ? `Upgrade to ${p.name}`
+                                    : `Downgrade to ${p.name}`;
+                                  actionCls =
+                                    isUpgrade && tier === 'growth'
+                                      ? 'btn-primary'
+                                      : 'btn-secondary';
+                                  actionDisabled = openingPortal;
+                                  actionHandler = () =>
+                                    void openCustomerPortal(
+                                      `Opening billing portal to switch to ${p.name}…`,
+                                    );
+                                }
+                              } else if (tier === 'free') {
+                                actionLabel = 'Included';
+                                actionDisabled = true;
+                              } else {
+                                actionLabel = `Upgrade to ${p.name}`;
+                                actionCls = tier === 'growth' ? 'btn-primary' : 'btn-secondary';
+                                actionHandler = () => openPaddleCheckout(tier);
+                              }
+
+                              return (
+                                <div
+                                  key={tier}
+                                  className={`plan-col ${tier === 'growth' ? 'featured' : ''}`}
+                                >
+                                  <div
+                                    style={{
+                                      display: 'flex',
+                                      justifyContent: 'space-between',
+                                      alignItems: 'center',
+                                      gap: 6,
+                                      flexWrap: 'wrap',
+                                    }}
+                                  >
+                                    <strong style={{ fontSize: 15 }}>{p.name}</strong>
+                                    {isCurrent ? (
+                                      scheduledCancelLabel ? (
+                                        <span className="badge badge-warn">
+                                          Cancels {scheduledCancelLabel}
+                                        </span>
+                                      ) : (
+                                        <span className="badge badge-pass">Current</span>
+                                      )
+                                    ) : tier === 'growth' ? (
+                                      <span className="badge badge-tier">Recommended</span>
+                                    ) : null}
+                                  </div>
+
+                                  <div className="plan-price num">
+                                    ${displayPrice}
+                                    <span
+                                      style={{
+                                        fontSize: 13,
+                                        fontWeight: 500,
+                                        color: 'var(--zd-fg-muted)',
+                                      }}
+                                    >
+                                      /mo
+                                    </span>
+                                  </div>
+                                  <div className="plan-billing-note num">
+                                    {tier === 'free'
+                                      ? 'Free forever'
+                                      : annualBilling
+                                        ? `Billed annually ($${annualTotal.toLocaleString()}/yr)`
+                                        : 'Billed monthly'}
+                                  </div>
+
+                                  <ul className="plan-features">
+                                    <li>
+                                      <CheckIcon size={14} />
+                                      <span>
+                                        <strong className="num">
+                                          {p.monthlyTicketLimit.toLocaleString()}
+                                        </strong>{' '}
+                                        tickets/month
+                                      </span>
+                                    </li>
+                                    <li>
+                                      <CheckIcon size={14} />
+                                      <span>Unlimited agents</span>
+                                    </li>
+                                    <li>
+                                      <CheckIcon size={14} />
+                                      <span>
+                                        {p.maxRubrics >= 100
+                                          ? 'Unlimited rubrics'
+                                          : `${p.maxRubrics} custom rubric${p.maxRubrics > 1 ? 's' : ''}`}
+                                      </span>
+                                    </li>
+                                    <li>
+                                      <CheckIcon size={14} />
+                                      <span>
+                                        {p.autoRedact
+                                          ? 'Opt-in Auto-Redact + 1-click scrub'
+                                          : 'PII flagging + 1-click scrub'}
+                                      </span>
+                                    </li>
+                                    {p.csvExport && (
+                                      <li>
+                                        <CheckIcon size={14} />
+                                        <span>CSV export</span>
+                                      </li>
+                                    )}
+                                    {p.multiBrand && (
+                                      <li>
+                                        <CheckIcon size={14} />
+                                        <span>Multi-Brand &amp; Group routing</span>
+                                      </li>
+                                    )}
+                                  </ul>
+
+                                  <button
+                                    type="button"
+                                    className={`btn ${actionCls}`}
+                                    disabled={actionDisabled}
+                                    onClick={actionHandler}
+                                  >
+                                    {actionLabel}
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </section>
+                    );
+                  })()}
 
                   <div className="privacy-footnote">
                     <LockIcon size={14} />

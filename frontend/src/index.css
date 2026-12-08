@@ -547,7 +547,7 @@ html.zaf-sidebar-mode body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 14px;
+  padding: 9px 16px;
   border-bottom: 1px solid var(--zd-border-subtle);
   background: var(--zd-bg-recessed);
   flex-wrap: wrap;
@@ -574,13 +574,19 @@ html.zaf-sidebar-mode body {
 }
 
 .sb-block {
-  padding: 14px;
+  padding: 16px;
   border-bottom: 1px solid var(--zd-border-subtle);
 }
 
 .sb-block-tight {
-  padding: 10px 14px;
+  padding: 11px 16px;
   border-bottom: 1px solid var(--zd-border-subtle);
+}
+
+.sb-criteria-section {
+  border-bottom: none;
+  padding-top: 16px;
+  padding-bottom: 18px;
 }
 
 /* Score Hero */
@@ -709,24 +715,45 @@ html.zaf-sidebar-mode body {
 }
 
 /* Expandable Rubric Criteria */
+.sb-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
 .sb-section-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--zd-fg-subtle);
-  margin: 0 0 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--zd-fg-muted);
+  margin: 0;
+}
+
+.sb-section-count {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--zd-fg-muted);
 }
 
 .sb-criteria {
   display: flex;
   flex-direction: column;
+  gap: 7px;
 }
 
 .sb-criterion {
-  border-bottom: 1px solid var(--zd-border-subtle);
+  border: 1px solid var(--zd-border-subtle);
+  border-radius: var(--zd-radius-md);
+  background: var(--zd-bg-default);
+  overflow: hidden;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
 }
 
-.sb-criterion:last-child {
-  border-bottom: none;
+.sb-criterion.open {
+  border-color: var(--zd-border-default);
 }
 
 .sb-criterion-trigger {
@@ -734,8 +761,8 @@ html.zaf-sidebar-mode body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 9px 2px;
+  gap: 10px;
+  padding: 10px 11px;
   background: transparent;
   border: none;
   text-align: left;
@@ -753,14 +780,14 @@ html.zaf-sidebar-mode body {
 .sb-criterion-left {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: 9px;
   min-width: 0;
   flex: 1;
 }
 
 .sb-dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
   margin-top: 5px;
@@ -769,7 +796,7 @@ html.zaf-sidebar-mode body {
 .sb-criterion-label {
   font-size: 13px;
   font-weight: 500;
-  line-height: 1.35;
+  line-height: 1.4;
   color: var(--zd-fg-default);
   white-space: normal;
   word-break: break-word;
@@ -780,12 +807,24 @@ html.zaf-sidebar-mode body {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-  font-size: 12.5px;
-  font-weight: 600;
+}
+
+.sb-score-pill {
+  height: 21px;
+  padding: 0 7px;
+  font-size: 11.5px;
+}
+
+.sb-criterion-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--zd-fg-muted);
 }
 
 .sb-criterion-detail {
-  padding: 0 4px 10px 15px;
+  padding: 10px 12px 12px;
+  background: var(--zd-bg-recessed);
+  border-top: 1px solid var(--zd-border-subtle);
   font-size: 12px;
   color: var(--zd-fg-subtle);
 }
@@ -795,13 +834,25 @@ html.zaf-sidebar-mode body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.sb-meter-detail {
+  height: 6px;
+}
+
+.sb-criterion-critical {
+  margin-top: 8px;
+  color: var(--zd-danger-fg);
+  font-weight: 600;
+  line-height: 1.35;
 }
 
 /* Sidebar Quota Footer */
 .sb-footer {
   margin-top: auto;
-  padding: 12px 14px;
+  padding: 13px 16px;
   background: var(--zd-bg-recessed);
   border-top: 1px solid var(--zd-border-subtle);
 }
@@ -1098,6 +1149,92 @@ html.zaf-sidebar-mode body {
   margin-bottom: 6px;
 }
 
+.kpi-label-inline {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.label-with-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.inline-switch-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--zd-fg-subtle);
+  cursor: pointer;
+}
+
+/* Subtle Contextual Info Tooltips */
+.info-tip-anchor {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+.info-tip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--zd-border-default);
+  background: transparent;
+  color: var(--zd-fg-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out),
+    color 140ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .info-tip-btn:hover {
+    background: var(--zd-bg-subtle);
+    border-color: var(--zd-border-strong);
+    color: var(--zd-fg-default);
+  }
+}
+
+.info-tip-btn.active {
+  background: var(--zd-primary-soft);
+  border-color: var(--zd-primary-border);
+  color: var(--zd-primary-fg);
+}
+
+.info-tip-popover {
+  position: fixed;
+  z-index: 90;
+  width: min(248px, calc(100vw - 24px));
+  padding: 9px 11px;
+  border-radius: var(--zd-radius-md);
+  background: #1f272e;
+  color: #f3f5f7;
+  border: 1px solid #35404a;
+  box-shadow: var(--zd-shadow-md);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: left;
+  pointer-events: auto;
+}
+
+[data-theme='dark'] .info-tip-popover {
+  background: #273038;
+  color: #f3f5f7;
+  border-color: #42505d;
+}
+
 .kpi-value {
   font-size: 26px;
   font-weight: 700;
@@ -1282,6 +1419,135 @@ table.zd-table tbody tr:last-child td {
   resize: vertical;
 }
 
+/* Rubric Switcher Bar & Templates */
+.rubric-switcher-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px;
+  background: var(--zd-bg-recessed);
+  border-bottom: 1px solid var(--zd-border-subtle);
+  flex-wrap: wrap;
+}
+
+.rubric-pill-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.rubric-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: var(--zd-radius-sm);
+  border: 1px solid var(--zd-border-default);
+  background: var(--zd-bg-raised);
+  color: var(--zd-fg-subtle);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out),
+    color 140ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rubric-pill:hover {
+    background: var(--zd-bg-hover);
+    border-color: var(--zd-border-strong);
+    color: var(--zd-fg-default);
+  }
+}
+
+.rubric-pill.active {
+  background: var(--zd-primary-soft);
+  border-color: var(--zd-primary-border);
+  color: var(--zd-primary-fg);
+  font-weight: 600;
+}
+
+.rubric-pill.draft {
+  border-style: dashed;
+}
+
+.rubric-pill-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rubric-pill-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--zd-bg-subtle);
+  color: var(--zd-fg-subtle);
+  flex-shrink: 0;
+}
+
+.rubric-pill.active .rubric-pill-tag {
+  background: var(--zd-bg-raised);
+  color: var(--zd-primary-fg);
+}
+
+.rubric-templates-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rubric-templates-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--zd-fg-subtle);
+  white-space: nowrap;
+}
+
+/* Bulk Criteria Toolbar & Outer Actions */
+.crit-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  margin-bottom: 8px;
+  border-radius: var(--zd-radius-sm);
+  background: var(--zd-bg-recessed);
+  border: 1px solid var(--zd-border-subtle);
+  min-height: 36px;
+  flex-wrap: wrap;
+}
+
+.crit-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--zd-fg-subtle);
+  cursor: pointer;
+}
+
+.crit-select-all input,
+.crit-check-wrap input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
 /* Collapsible Criteria Accordion (replaces giant open form wall) */
 .crit-accordion {
   border: 1px solid var(--zd-border-subtle);
@@ -1292,19 +1558,41 @@ table.zd-table tbody tr:last-child td {
 
 .crit-row {
   border-bottom: 1px solid var(--zd-border-subtle);
+  transition: background-color 140ms var(--ease-out);
+}
+
+.crit-row.selected {
+  background: var(--zd-primary-soft);
 }
 
 .crit-row:last-child {
   border-bottom: none;
 }
 
+.crit-row-head {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.crit-check-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 2px 0 12px;
+  min-height: 44px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
 .crit-row-trigger {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 14px;
+  padding: 12px 12px;
   background: transparent;
   border: none;
   text-align: left;
@@ -1317,6 +1605,34 @@ table.zd-table tbody tr:last-child td {
   .crit-row-trigger:hover {
     background: var(--zd-bg-hover);
   }
+}
+
+.crit-row-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  margin-right: 8px;
+  border: none;
+  border-radius: var(--zd-radius-sm);
+  background: transparent;
+  color: var(--zd-fg-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .crit-row-del:hover:not(:disabled) {
+    background: var(--zd-danger-soft);
+    color: var(--zd-danger-fg);
+  }
+}
+
+.crit-row-del:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .crit-row-left {
@@ -1411,6 +1727,82 @@ table.zd-table tbody tr:last-child td {
   border-radius: var(--zd-radius-md);
   background: var(--zd-danger-soft);
   border: 1px solid var(--zd-danger-border);
+}
+
+.autoredact-threshold-step {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: var(--zd-radius-sm);
+  background: var(--zd-bg-raised);
+  border: 1px solid var(--zd-danger-border);
+}
+
+.autoredact-step-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--zd-fg-default);
+  margin-bottom: 8px;
+}
+
+.autoredact-threshold-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.autoredact-presets {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.autoredact-preset-btn {
+  min-height: 28px;
+  padding: 0 9px;
+  border-radius: var(--zd-radius-sm);
+  border: 1px solid var(--zd-border-default);
+  background: var(--zd-bg-default);
+  color: var(--zd-fg-subtle);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out),
+    color 140ms var(--ease-out);
+}
+
+.autoredact-preset-btn.active {
+  background: var(--zd-danger-bg);
+  border-color: var(--zd-danger-bg);
+  color: #ffffff;
+}
+
+.autoredact-pct-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Billing Scheduled Cancellation Banner */
+.billing-cancel-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 20px;
+  background: var(--zd-warning-soft);
+  border-bottom: 1px solid var(--zd-warning-border);
+  font-size: 12.5px;
+  color: var(--zd-fg-default);
+  flex-wrap: wrap;
+}
+
+.billing-cancel-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 /* Segmented switch */
@@ -1816,7 +2208,9 @@ table.zd-table tbody tr:last-child td {
   .surface-body,
   .surface-section,
   .workspace-conn-row,
-  .calm-row {
+  .calm-row,
+  .rubric-switcher-bar,
+  .billing-cancel-banner {
     padding: 14px;
   }
   .dash-topbar-right {

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiClient } from './lib/api';
+import { ApiClient, type OverviewDTO } from './lib/api';
 import {
   applyColorSchemeToDocument,
   consumePendingNavTab,
@@ -59,6 +59,7 @@ export function App() {
   const [ticketId, setTicketId] = useState(initial.ticketId);
   const [subdomain, setSubdomain] = useState(initial.subdomain);
   const [oauthConnected, setOauthConnected] = useState(false);
+  const [bootOverview, setBootOverview] = useState<OverviewDTO | null>(null);
   const [api, setApi] = useState<ApiClient | null>(
     initial.sessionToken ? new ApiClient(initial.sessionToken) : null,
   );
@@ -183,6 +184,7 @@ export function App() {
       try {
         const ov = await client.getOverview();
         if (!active) return;
+        setBootOverview(ov);
         setSubdomain(ov.tenant.zendeskSubdomain);
         setOauthConnected(ov.tenant.oauthConnected);
       } catch {
@@ -306,6 +308,7 @@ export function App() {
       ) : (
         <Dashboard
           api={api}
+          initialOverview={bootOverview}
           activeTab={dashTab}
           colorScheme={colorScheme}
           inZendesk={isEmbedded}
