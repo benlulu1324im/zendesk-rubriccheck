@@ -561,6 +561,43 @@ export function createApp(deps: AppDependencies) {
     });
   });
 
+  function formatRubricValidationError(
+    issues: Array<{ path: PropertyKey[]; message: string }>,
+  ): string {
+    const first = issues[0];
+    if (!first) return 'Please check your rubric fields and try again.';
+    const [root, idx, sub] = first.path;
+    if (root === 'name') {
+      return 'Rubric name must be between 2 and 80 characters.';
+    }
+    if (root === 'passScoreThreshold') {
+      return 'Pass threshold must be a number between 0 and 100.';
+    }
+    if (root === 'excludeTags') {
+      return 'Exclude tags may only contain letters, numbers, underscores, hyphens, or dots (no spaces).';
+    }
+    if (root === 'brandIds') {
+      return 'Brand IDs may only contain letters, numbers, underscores, or hyphens (no spaces).';
+    }
+    if (root === 'groupIds') {
+      return 'Group IDs may only contain letters, numbers, underscores, or hyphens (no spaces).';
+    }
+    if (root === 'criteria') {
+      if (typeof idx === 'number') {
+        const n = idx + 1;
+        if (sub === 'label') return `Criterion #${n} label is required (1–80 characters).`;
+        if (sub === 'instructions')
+          return `Criterion #${n} evaluation instruction must be between 5 and 600 characters.`;
+        if (sub === 'weight') return `Criterion #${n} weight must be between 1 and 100.`;
+      }
+      return first.message || 'Please check your rubric criteria.';
+    }
+    if (root === 'piiConfig') {
+      return first.message || 'Please check your PII guardrail settings.';
+    }
+    return first.message || 'Please check your rubric fields and try again.';
+  }
+
   app.post('/api/rubrics', async (c) => {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
@@ -570,7 +607,13 @@ export function createApp(deps: AppDependencies) {
     const limits = PLAN_CATALOG[auth.tenant.planTier];
     const parsed = RubricInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
-      return c.json({ error: 'Invalid rubric payload', details: parsed.error.flatten() }, 400);
+      return c.json(
+        {
+          error: formatRubricValidationError(parsed.error.issues),
+          details: parsed.error.flatten(),
+        },
+        400,
+      );
     }
     if (parsed.data.criteria.length > limits.maxCriteriaPerRubric) {
       return c.json(
@@ -623,7 +666,13 @@ export function createApp(deps: AppDependencies) {
     }
     const parsed = RubricInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
-      return c.json({ error: 'Invalid rubric payload', details: parsed.error.flatten() }, 400);
+      return c.json(
+        {
+          error: formatRubricValidationError(parsed.error.issues),
+          details: parsed.error.flatten(),
+        },
+        400,
+      );
     }
     const limits = PLAN_CATALOG[auth.tenant.planTier];
     if (parsed.data.criteria.length > limits.maxCriteriaPerRubric) {

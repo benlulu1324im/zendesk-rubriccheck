@@ -24,6 +24,7 @@ import {
   BrandMark,
   CheckIcon,
   ChevronIcon,
+  CloseIcon,
   DownloadIcon,
   ExternalIcon,
   LockIcon,
@@ -34,6 +35,7 @@ import {
   TrashIcon,
 } from '../components/Icons';
 import { InfoTooltip } from '../components/InfoTooltip';
+import { RubricSelect } from '../components/RubricSelect';
 
 export type DashTab = 'overview' | 'rubrics' | 'tester' | 'billing';
 
@@ -193,8 +195,10 @@ export function Dashboard({
   const [showAutoRedactConfirm, setShowAutoRedactConfirm] = useState(false);
   const [pendingAutoRedactPct, setPendingAutoRedactPct] = useState(95);
   const [ackIrreversibleChecked, setAckIrreversibleChecked] = useState(false);
-  const [autoRedactConfirmText, setAutoRedactConfirmText] = useState('');
+  const [inspectedManualEval, setInspectedManualEval] = useState<EvaluationDTO | null>(null);
   const selectAllCritRef = useRef<HTMLInputElement | null>(null);
+  const editingIdRef = useRef<string | null>(null);
+  const hasDraftRef = useRef(false);
 
   // Billing & export busy guards
   const [annualBilling, setAnnualBilling] = useState(true);
@@ -227,7 +231,17 @@ export function Dashboard({
     setError(null);
     setSampleMenuOpen(false);
     setConfirmDeleteRubric(false);
+    setInspectedManualEval(null);
   }, [activeTab]);
+
+  useEffect(() => {
+    if (!inspectedManualEval) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setInspectedManualEval(null);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [inspectedManualEval]);
 
   useEffect(() => {
     if (!sampleMenuOpen) return;
@@ -263,6 +277,8 @@ export function Dashboard({
     const bStr = (r.brandIds ?? []).join(', ');
     const gStr = (r.groupIds ?? []).join(', ');
     const eStr = (r.excludeTags ?? []).join(', ');
+    editingIdRef.current = id;
+    hasDraftRef.current = true;
     setEditingId(id);
     setDraft(normalized);
     setBrandIdsInput(bStr);
@@ -274,10 +290,13 @@ export function Dashboard({
     setConfirmDeleteRubric(false);
     setShowAutoRedactConfirm(false);
     setAckIrreversibleChecked(false);
-    setAutoRedactConfirmText('');
   }
 
-  async function refreshAll(opts?: { skipOverview?: boolean }) {
+  async function refreshAll(opts?: {
+    skipOverview?: boolean;
+    selectRubricId?: string | null;
+    forceSelectFirst?: boolean;
+  }) {
     setLoading(true);
     setError(null);
     try {
@@ -301,8 +320,20 @@ export function Dashboard({
       setRubrics(rubRes.rubrics);
       setTemplates(tplRes.templates);
       setBilling(billRes);
-      if (rubRes.rubrics.length > 0 && !draft) {
-        loadDraftFromRubric(rubRes.rubrics[0], rubRes.rubrics[0].id);
+
+      if (rubRes.rubrics.length > 0) {
+        if (opts?.selectRubricId) {
+          const target =
+            rubRes.rubrics.find((r) => r.id === opts.selectRubricId) ?? rubRes.rubrics[0];
+          loadDraftFromRubric(target, target.id);
+        } else if (opts?.forceSelectFirst || !hasDraftRef.current) {
+          loadDraftFromRubric(rubRes.rubrics[0], rubRes.rubrics[0].id);
+        } else if (
+          editingIdRef.current &&
+          !rubRes.rubrics.some((r) => r.id === editingIdRef.current)
+        ) {
+          loadDraftFromRubric(rubRes.rubrics[0], rubRes.rubrics[0].id);
+        }
       }
     } catch (err) {
       setError((err as Error).message);
@@ -441,16 +472,19 @@ export function Dashboard({
       excludeTags: parseCsvList(excludeTagsInput),
     };
     try {
+      let savedId: string;
       if (editingId) {
         const updated = await api.updateRubric(editingId, payload);
-        loadDraftFromRubric(updated.rubric, updated.rubric.id);
+        savedId = updated.rubric.id;
+        loadDraftFromRubric(updated.rubric, savedId);
         onNotify(`Saved "${payload.name}"`);
       } else {
         const created = await api.createRubric(payload);
-        loadDraftFromRubric(created.rubric, created.rubric.id);
+        savedId = created.rubric.id;
+        loadDraftFromRubric(created.rubric, savedId);
         onNotify(`Created "${payload.name}"`);
       }
-      await refreshAll();
+      await refreshAll({ selectRubricId: savedId });
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -463,11 +497,9 @@ export function Dashboard({
     setError(null);
     try {
       await api.deleteRubric(id);
-      setEditingId(null);
-      setDraft(null);
       setConfirmDeleteRubric(false);
       onNotify('Rubric deleted');
-      await refreshAll();
+      await refreshAll({ forceSelectFirst: true });
     } catch (err) {
       onNotify((err as Error).message);
     } finally {
@@ -1146,23 +1178,48 @@ export function Dashboard({
                               <th>Status</th>
                               <th>PII</th>
                               <th>Evaluated</th>
+                              <th aria-label="Open" style={{ width: 32 }} />
                             </tr>
                           </thead>
                           <tbody>
                             {overview.recentEvaluations.map((ev) => {
                               const isPiiOnly =
                                 ev.scanMode === 'pii_only' || ev.criteriaResults.length === 0;
+                              const isZendeskTicket = /^\d+$/.test(ev.ticketId);
+                              const handleRowOpen = () => {
+                                if (isZendeskTicket) {
+                                  onInspectTicket(ev.ticketId);
+                                } else {
+                                  setInspectedManualEval(ev);
+                                }
+                              };
                               return (
-                                <tr key={ev.id}>
+                                <tr
+                                  key={ev.id}
+                                  className="eval-row-clickable"
+                                  tabIndex={0}
+                                  role="button"
+                                  aria-label={
+                                    isZendeskTicket
+                                      ? `Open ticket #${ev.ticketId} in Zendesk`
+                                      : `Inspect manual scan breakdown for ${ev.rubricName}`
+                                  }
+                                  title={
+                                    isZendeskTicket
+                                      ? `Open ticket #${ev.ticketId} in Zendesk`
+                                      : 'Click to inspect manual scan details'
+                                  }
+                                  onClick={handleRowOpen}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      handleRowOpen();
+                                    }
+                                  }}
+                                >
                                   <td>
-                                    {/^\d+$/.test(ev.ticketId) || !inZendesk ? (
-                                      <button
-                                        type="button"
-                                        className="btn-link mono"
-                                        onClick={() => onInspectTicket(ev.ticketId)}
-                                      >
-                                        #{ev.ticketId}
-                                      </button>
+                                    {isZendeskTicket ? (
+                                      <span className="eval-ticket-link mono">#{ev.ticketId}</span>
                                     ) : (
                                       <span
                                         className="mono"
@@ -1210,14 +1267,27 @@ export function Dashboard({
                                     )}
                                   </td>
                                   <td>
-                                    {ev.piiDetected ? (
+                                    {!ev.piiDetected ? (
+                                      <span className="badge badge-neutral">Clean</span>
+                                    ) : overview.openPiiFindings.some(
+                                        (f) => f.ticketId === ev.ticketId,
+                                      ) ? (
                                       <span className="badge badge-danger">Flagged</span>
                                     ) : (
-                                      <span className="badge badge-neutral">Clean</span>
+                                      <span className="badge badge-pass">Resolved</span>
                                     )}
                                   </td>
                                   <td className="num" style={{ color: 'var(--zd-fg-subtle)' }}>
                                     {formatRelativeTime(ev.evaluatedAt)}
+                                  </td>
+                                  <td className="eval-row-action-cell">
+                                    <span className="eval-row-cue" aria-hidden="true">
+                                      {isZendeskTicket ? (
+                                        <ExternalIcon size={13} />
+                                      ) : (
+                                        <ChevronIcon size={13} />
+                                      )}
+                                    </span>
                                   </td>
                                 </tr>
                               );
@@ -1227,6 +1297,167 @@ export function Dashboard({
                       </div>
                     )}
                   </section>
+
+                  {/* Manual Scan Detail Modal (triggered by clicking a Manual row) */}
+                  {inspectedManualEval && (
+                    <div
+                      className="eval-modal-backdrop"
+                      role="presentation"
+                      onClick={() => setInspectedManualEval(null)}
+                    >
+                      <div
+                        className="eval-modal"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label="Manual scan evaluation details"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="eval-modal-head">
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <h3 className="surface-title">Manual scan breakdown</h3>
+                              <span
+                                className={`badge ${
+                                  inspectedManualEval.scanMode === 'pii_only' ||
+                                  inspectedManualEval.criteriaResults.length === 0
+                                    ? 'badge-neutral'
+                                    : inspectedManualEval.hasCriticalFail
+                                      ? 'badge-danger'
+                                      : inspectedManualEval.passed
+                                        ? 'badge-pass'
+                                        : 'badge-warn'
+                                }`}
+                              >
+                                {inspectedManualEval.scanMode === 'pii_only' ||
+                                inspectedManualEval.criteriaResults.length === 0
+                                  ? 'PII scan'
+                                  : inspectedManualEval.hasCriticalFail
+                                    ? 'Critical fail'
+                                    : inspectedManualEval.passed
+                                      ? 'Pass'
+                                      : 'Needs coaching'}
+                              </span>
+                            </div>
+                            <div className="field-hint num" style={{ marginTop: 3 }}>
+                              {inspectedManualEval.rubricName} ·{' '}
+                              {formatEvaluatedLabel(inspectedManualEval.evaluatedAt)} ·{' '}
+                              {inspectedManualEval.attachmentCount} attachment
+                              {inspectedManualEval.attachmentCount === 1 ? '' : 's'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs"
+                            aria-label="Close details"
+                            onClick={() => setInspectedManualEval(null)}
+                          >
+                            <CloseIcon size={14} />
+                          </button>
+                        </div>
+
+                        <div className="eval-modal-body">
+                          {inspectedManualEval.criteriaResults.length > 0 && (
+                            <div className="eval-modal-score-row">
+                              <div className="sb-score-figure num">
+                                <span className="sb-score-num">
+                                  {inspectedManualEval.overallScore}
+                                </span>
+                                <span className="sb-score-denom">/100</span>
+                              </div>
+                              {!inspectedManualEval.piiDetected ? (
+                                <span className="badge badge-pass">No PII detected</span>
+                              ) : overview.openPiiFindings.some(
+                                  (f) => f.ticketId === inspectedManualEval.ticketId,
+                                ) ? (
+                                <span className="badge badge-danger">
+                                  PII detected ({inspectedManualEval.piiSeverity})
+                                </span>
+                              ) : (
+                                <span className="badge badge-pass">PII resolved</span>
+                              )}
+                            </div>
+                          )}
+
+                          {inspectedManualEval.piiDetected && (
+                            <div
+                              style={{
+                                display: 'flex',
+                                gap: 6,
+                                flexWrap: 'wrap',
+                                marginBottom: 14,
+                              }}
+                            >
+                              {inspectedManualEval.piiResults
+                                .filter((p) => p.flagged)
+                                .map((p) => (
+                                  <span key={p.category} className="badge badge-danger num">
+                                    {p.label} · {Math.round(p.probability * 100)}%
+                                  </span>
+                                ))}
+                            </div>
+                          )}
+
+                          {inspectedManualEval.criteriaResults.length > 0 ? (
+                            <div className="sb-criteria">
+                              {inspectedManualEval.criteriaResults.map((c) => {
+                                const dotColor = c.criticalFailed
+                                  ? 'var(--zd-danger-bg)'
+                                  : c.passed
+                                    ? 'var(--zd-success-bg)'
+                                    : 'var(--zd-warning-bg)';
+                                const pillCls = c.criticalFailed
+                                  ? 'badge-danger'
+                                  : c.passed
+                                    ? 'badge-pass'
+                                    : 'badge-warn';
+                                return (
+                                  <div key={c.criterionId} className="eval-modal-crit">
+                                    <div className="eval-modal-crit-top">
+                                      <span className="sb-criterion-left">
+                                        <span className="sb-dot" style={{ background: dotColor }} />
+                                        <span className="sb-criterion-label">{c.label}</span>
+                                      </span>
+                                      <span className={`badge ${pillCls} num`}>
+                                        {c.kind === 'score'
+                                          ? `${c.rawValue.toFixed(1)}/${c.maxValue}`
+                                          : c.passed
+                                            ? 'Pass'
+                                            : 'Fail'}
+                                      </span>
+                                    </div>
+                                    <div className="sb-meter" style={{ marginTop: 8 }}>
+                                      <div
+                                        className="sb-meter-fill"
+                                        style={{
+                                          width: `${c.normalizedScore}%`,
+                                          background: dotColor,
+                                        }}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <div className="pii-only-grid" style={{ marginTop: 0, paddingTop: 0, borderTop: 'none' }}>
+                              {inspectedManualEval.piiResults.map((p) => (
+                                <div key={p.category} className="pii-only-row">
+                                  <span style={{ fontWeight: 500 }}>{p.label}</span>
+                                  {p.flagged ? (
+                                    <span className="badge badge-danger num">
+                                      Flagged · {Math.round(p.probability * 100)}%
+                                    </span>
+                                  ) : (
+                                    <span className="badge badge-neutral">Clear</span>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
 
@@ -1296,57 +1527,17 @@ export function Dashboard({
                   )}
 
                   <section className="surface">
-                    {/* Rubric Switcher Bar */}
+                    {/* Rubric Switcher Bar (Searchable Combobox + Safe Templates) */}
                     <div className="rubric-switcher-bar">
-                      {rubrics.length <= 6 ? (
-                        <div className="rubric-pill-list" role="tablist" aria-label="Workspace rubrics">
-                          {rubrics.map((r) => {
-                            const active = editingId === r.id;
-                            return (
-                              <button
-                                key={r.id}
-                                type="button"
-                                role="tab"
-                                aria-selected={active}
-                                className={`rubric-pill ${active ? 'active' : ''}`}
-                                onClick={() => loadDraftFromRubric(r, r.id)}
-                              >
-                                <span className="rubric-pill-name">{r.name}</span>
-                                {r.isDefault && <span className="rubric-pill-tag">Default</span>}
-                              </button>
-                            );
-                          })}
-                          {!editingId && (
-                            <button
-                              type="button"
-                              role="tab"
-                              aria-selected={true}
-                              className="rubric-pill active draft"
-                            >
-                              <span className="rubric-pill-name">{draft.name || 'Untitled rubric'}</span>
-                              <span className="rubric-pill-tag">Unsaved</span>
-                            </button>
-                          )}
-                        </div>
-                      ) : (
-                        <select
-                          className="select"
-                          style={{ width: 'auto', minWidth: 240 }}
-                          aria-label="Select rubric"
-                          value={editingId ?? '__new__'}
-                          onChange={(e) => {
-                            const selected = rubrics.find((r) => r.id === e.target.value);
-                            if (selected) loadDraftFromRubric(selected, selected.id);
-                          }}
-                        >
-                          {rubrics.map((r) => (
-                            <option key={r.id} value={r.id}>
-                              {r.name} {r.isDefault ? '(Default)' : ''}
-                            </option>
-                          ))}
-                          {!editingId && <option value="__new__">{draft.name} (Unsaved)</option>}
-                        </select>
-                      )}
+                      <RubricSelect
+                        rubrics={rubrics}
+                        selectedId={editingId}
+                        draftName={draft.name}
+                        draftCriteriaCount={draft.criteria.length}
+                        isAdmin={isAdmin}
+                        onSelect={(selected) => loadDraftFromRubric(selected, selected.id)}
+                        onCreateNew={handleStartNewRubric}
+                      />
 
                       {isAdmin && (
                         <div className="rubric-templates-wrap">
@@ -1804,12 +1995,10 @@ export function Dashboard({
                                       );
                                       setPendingAutoRedactPct(initPct);
                                       setAckIrreversibleChecked(false);
-                                      setAutoRedactConfirmText('');
                                       setShowAutoRedactConfirm(true);
                                     } else {
                                       setShowAutoRedactConfirm(false);
                                       setAckIrreversibleChecked(false);
-                                      setAutoRedactConfirmText('');
                                       setDraft({
                                         ...draft,
                                         piiConfig: {
@@ -1842,162 +2031,136 @@ export function Dashboard({
                             Off by default. Requires &ge;95% probability and confidence.
                           </p>
 
-                          {isAdmin && showAutoRedactConfirm && (() => {
-                            const expectedPhrase = `AUTO-REDACT ${pendingAutoRedactPct}%`;
-                            const phraseMatches =
-                              autoRedactConfirmText.trim().toUpperCase() === expectedPhrase;
-                            return (
+                          {isAdmin && showAutoRedactConfirm && (
+                            <div
+                              className="danger-box"
+                              role="alertdialog"
+                              aria-label="Confirm irreversible auto-redaction"
+                            >
                               <div
-                                className="danger-box"
-                                role="alertdialog"
-                                aria-label="Confirm irreversible auto-redaction"
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 6,
+                                  color: 'var(--zd-danger-fg)',
+                                  fontWeight: 700,
+                                  fontSize: 13,
+                                  marginBottom: 10,
+                                }}
                               >
-                                <div
-                                  style={{
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: 6,
-                                    color: 'var(--zd-danger-fg)',
-                                    fontWeight: 700,
-                                    fontSize: 13,
-                                    marginBottom: 10,
-                                  }}
-                                >
-                                  <ShieldAlertIcon size={15} />
-                                  Permanent attachment deletion
-                                </div>
+                                <ShieldAlertIcon size={15} />
+                                Permanent attachment deletion
+                              </div>
 
-                                <div className="autoredact-threshold-step">
-                                  <div className="autoredact-step-label">
-                                    1. Choose probability threshold (95%–99%)
+                              <div className="autoredact-threshold-step">
+                                <div className="autoredact-step-label">
+                                  Probability threshold (95%–99%)
+                                </div>
+                                <div className="autoredact-threshold-controls">
+                                  <div className="autoredact-presets" role="group" aria-label="Threshold presets">
+                                    {[95, 97, 99].map((pct) => (
+                                      <button
+                                        key={pct}
+                                        type="button"
+                                        className={`autoredact-preset-btn num ${
+                                          pendingAutoRedactPct === pct ? 'active' : ''
+                                        }`}
+                                        onClick={() => setPendingAutoRedactPct(pct)}
+                                      >
+                                        {pct}%
+                                      </button>
+                                    ))}
                                   </div>
-                                  <div className="autoredact-threshold-controls">
-                                    <div className="autoredact-presets" role="group" aria-label="Threshold presets">
-                                      {[95, 97, 99].map((pct) => (
-                                        <button
-                                          key={pct}
-                                          type="button"
-                                          className={`autoredact-preset-btn num ${
-                                            pendingAutoRedactPct === pct ? 'active' : ''
-                                          }`}
-                                          onClick={() => setPendingAutoRedactPct(pct)}
-                                        >
-                                          {pct}%
-                                        </button>
-                                      ))}
-                                    </div>
-                                    <div className="autoredact-pct-input-wrap">
-                                      <input
-                                        type="number"
-                                        min={95}
-                                        max={99}
-                                        step={1}
-                                        aria-label="Auto-redact probability threshold percentage"
-                                        className="input mono"
-                                        style={{ width: 76, minHeight: 30, padding: '4px 8px' }}
-                                        value={pendingAutoRedactPct}
-                                        onChange={(e) => {
-                                          const raw = Math.round(Number(e.target.value));
-                                          if (!Number.isNaN(raw)) {
-                                            setPendingAutoRedactPct(
-                                              Math.min(99, Math.max(95, raw)),
-                                            );
-                                          }
-                                        }}
-                                      />
-                                      <span className="field-hint mono">%</span>
-                                    </div>
+                                  <div className="autoredact-pct-input-wrap">
+                                    <input
+                                      type="number"
+                                      min={95}
+                                      max={99}
+                                      step={1}
+                                      aria-label="Auto-redact probability threshold percentage"
+                                      className="input mono"
+                                      style={{ width: 76, minHeight: 30, padding: '4px 8px' }}
+                                      value={pendingAutoRedactPct}
+                                      onChange={(e) => {
+                                        const raw = Math.round(Number(e.target.value));
+                                        if (!Number.isNaN(raw)) {
+                                          setPendingAutoRedactPct(Math.min(99, Math.max(95, raw)));
+                                        }
+                                      }}
+                                    />
+                                    <span className="field-hint mono">%</span>
                                   </div>
-                                </div>
-
-                                <p style={{ margin: '0 0 10px', fontSize: 12.5 }}>
-                                  Auto-Redact permanently removes matching attachments whenever
-                                  probability &ge;{' '}
-                                  <span className="mono" style={{ fontWeight: 700 }}>
-                                    {pendingAutoRedactPct}%
-                                  </span>{' '}
-                                  and confidence &ge;{' '}
-                                  <span className="mono" style={{ fontWeight: 700 }}>
-                                    95%
-                                  </span>
-                                  . Redacted files <strong>cannot be restored</strong>.
-                                </p>
-
-                                <label
-                                  style={{
-                                    display: 'flex',
-                                    alignItems: 'flex-start',
-                                    gap: 8,
-                                    fontSize: 12.5,
-                                    fontWeight: 600,
-                                    marginBottom: 10,
-                                    cursor: 'pointer',
-                                  }}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={ackIrreversibleChecked}
-                                    onChange={(e) => setAckIrreversibleChecked(e.target.checked)}
-                                  />
-                                  I confirm as an admin that automated deletion is permanent and
-                                  irreversible.
-                                </label>
-
-                                <div className="field" style={{ marginBottom: 12 }}>
-                                  <label htmlFor="autoredact-confirm-phrase">
-                                    2. Type <span className="mono">{expectedPhrase}</span> to confirm
-                                  </label>
-                                  <input
-                                    id="autoredact-confirm-phrase"
-                                    className="input mono"
-                                    autoComplete="off"
-                                    spellCheck={false}
-                                    placeholder={expectedPhrase}
-                                    value={autoRedactConfirmText}
-                                    onChange={(e) => setAutoRedactConfirmText(e.target.value)}
-                                  />
-                                </div>
-
-                                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                                  <button
-                                    type="button"
-                                    className="btn btn-danger btn-sm"
-                                    disabled={!ackIrreversibleChecked || !phraseMatches}
-                                    onClick={() => {
-                                      setDraft({
-                                        ...draft,
-                                        piiConfig: {
-                                          ...draft.piiConfig,
-                                          autoRedactEnabled: true,
-                                          autoRedactAcknowledgedIrreversible: true,
-                                          autoRedactThreshold: Number(
-                                            (pendingAutoRedactPct / 100).toFixed(2),
-                                          ),
-                                        },
-                                      });
-                                      setShowAutoRedactConfirm(false);
-                                      setAutoRedactConfirmText('');
-                                      onNotify(
-                                        `Auto-Redact enabled at >=${pendingAutoRedactPct}%. Click Save changes to apply.`,
-                                      );
-                                    }}
-                                  >
-                                    Enable Auto-Redact
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-secondary btn-sm"
-                                    onClick={() => {
-                                      setShowAutoRedactConfirm(false);
-                                      setAutoRedactConfirmText('');
-                                    }}
-                                  >
-                                    Cancel
-                                  </button>
                                 </div>
                               </div>
-                            );
-                          })()}
+
+                              <p style={{ margin: '0 0 10px', fontSize: 12.5 }}>
+                                Auto-Redact permanently removes matching attachments whenever
+                                probability &ge;{' '}
+                                <span className="mono" style={{ fontWeight: 700 }}>
+                                  {pendingAutoRedactPct}%
+                                </span>{' '}
+                                and confidence &ge;{' '}
+                                <span className="mono" style={{ fontWeight: 700 }}>
+                                  95%
+                                </span>
+                                . Redacted files <strong>cannot be restored</strong>.
+                              </p>
+
+                              <label
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'flex-start',
+                                  gap: 8,
+                                  fontSize: 12.5,
+                                  fontWeight: 600,
+                                  marginBottom: 12,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={ackIrreversibleChecked}
+                                  onChange={(e) => setAckIrreversibleChecked(e.target.checked)}
+                                />
+                                I confirm as an admin that automated deletion is permanent and
+                                irreversible.
+                              </label>
+
+                              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-danger btn-sm"
+                                  disabled={!ackIrreversibleChecked}
+                                  onClick={() => {
+                                    setDraft({
+                                      ...draft,
+                                      piiConfig: {
+                                        ...draft.piiConfig,
+                                        autoRedactEnabled: true,
+                                        autoRedactAcknowledgedIrreversible: true,
+                                        autoRedactThreshold: Number(
+                                          (pendingAutoRedactPct / 100).toFixed(2),
+                                        ),
+                                      },
+                                    });
+                                    setShowAutoRedactConfirm(false);
+                                    onNotify(
+                                      `Auto-Redact enabled at >=${pendingAutoRedactPct}%. Click Save changes to apply.`,
+                                    );
+                                  }}
+                                >
+                                  Enable Auto-Redact
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => setShowAutoRedactConfirm(false)}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          )}
 
                           {draft.piiConfig.autoRedactEnabled && (
                             <div className="field" style={{ marginTop: 12, maxWidth: 220 }}>

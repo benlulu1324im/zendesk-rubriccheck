@@ -1,16 +1,16 @@
 # RubricCheck QA (Lu Flow) — Status
-- **Last Updated:** 2026-12-08 02:15
-- **Current Phase:** Stage 4 — UX/Design & Billing Polish Live (`v27`), In Zendesk Review (`app_id: 1324967`)
+- **Last Updated:** 2026-12-08 03:02
+- **Current Phase:** Stage 4 — Stress-Tested & Polished v1.0 Live (`v29`), In Zendesk Review (`app_id: 1324967`)
 - **Health:** GREEN
-- **Guardrails Check:** `0` touches to `../luflow-pay`, `../luflow-site`, Paddle Live, Framer, SheetProof, Stem Rescue, Marketplace Portal, or `zaf-app/` | `ZENDESK_APP_ID=1324967,1320392` + 3 Marketplace headers preserved | `d3v-luflow` intact on `scale` (`7/15,000`, `Cancels Jan 7, 2027`, `0` test artifacts) | `0` secrets in git/logs/STATUS/chat
+- **Guardrails Check:** `0` touches to `../luflow-pay`, `../luflow-site`, Paddle Live, Framer, SheetProof, Stem Rescue, Marketplace Portal, or `zaf-app/` | `ZENDESK_APP_ID=1324967,1320392` + 3 Marketplace headers preserved | `d3v-luflow` restored clean on `scale` (`7/15,000`, `Cancels Jan 7, 2027`, `0` test artifacts) | `0` secrets in git/logs/STATUS/chat
 - **Completed:**
-  - **Backend & Billing Upgrades (`rubriccheck-qa-00028-tep`, `v27`):** Distributed Firestore Zendesk webhook dedup (`webhook_invocations` + TTL `expiresAt`), Paddle `scheduled_change` cancel-date persistence + automatic read-only reconciliation for existing canceled subscriptions, and clean multi-line Zendesk PII internal notes (zero PII/filename/stack leakage)
-  - **Frontend UX & Visual Polish:** Real-time rubric character counter (`X / 12,000 chars`), multi-rubric switcher + safe `+ New rubric` / `New from template`, outer Trash icon + multi-select checkboxes + bulk delete, upgraded Auto-Redact setup (threshold selector `95%–99%` first + dynamic `AUTO-REDACT XX%` phrase confirmation), smart Upgrade/Downgrade portal routing (anti-duplicate subscription lock) + `Cancels <date>` banner, airy card-row Ticket Sidebar + text-only PII `Dismiss`-only fix, portal-based `?` `InfoTooltip`, and duplicate Dashboard boot fetch eliminated
-  - **Verified E2E & Canary Rollout:** `36/36` Vitest (`5` shared + `31` backend) + `typecheck` + `build` + zero-leak bundle scan green; deployed via `--no-traffic --tag=canary` -> promoted 100% (`rubriccheck-qa-00028-tep`); live visual QA passed on `d3v-luflow` across Overview, Rubrics, Billing, Ticket #1/#2 Sidebar, Light & Dark modes, Desktop/Tablet/Mobile (`0` console errors, `0` `ERROR`/`5xx` Cloud Run logs)
+  - **User Feedback Fixes (`v28` -> `v29`):** Built portal-based searchable `RubricSelect` dropdown (scales cleanly 1–500 rubrics), fixed React stale-closure blank-tab bug on rubric deletion, simplified Auto-Redact confirmation (threshold `95%–99%` + checkbox, no phrase typing), and made all `Recent evaluations` rows fully clickable (Zendesk `routeTo` ticket+sidebar for tickets, breakdown modal for manual scans)
+  - **Real-World Admin Stress Test (9 Live Multi-Industry Tickets + 5 Hardening Fixes):** Tested live E-Commerce PNG, Rude Critical Fail, Multi-Attachment clean+dirty pinpoint + 1-click Redact, 2-Page PDF secret scan, Text-Only PII Dismiss, Hebrew/Emoji/Formula-Injection CSV, Minimal ticket, Opt-in Auto-Redact 95%, Live Solve Webhook, `pii_only` Manual Scan & Cache (`0` quota) -> fixed field-specific rubric validation errors, added in-flight evaluation coalescing, eliminated duplicate Zendesk PII notes + tailored text-only `Next step`, added `Resolved` PII badge in Overview, and centered narrow-sidebar toasts
+  - **Verified Production Rollout (`rubriccheck-qa-00032-zex`, `v29`):** `37/37` Vitest (`5` shared + `32` backend) + `typecheck` + `build` + zero-leak scan green; Canary -> 100% traffic promoted; `0` `ERROR`/`5xx` logs; all temporary tickets `#21`–`#29`, temp rubrics, and test records cleaned up
 - **In Progress:** Zendesk Marketplace app review queue (`app_id: 1324967`)
 - **Blockers / Waiting on User:** Waiting for Zendesk Marketplace reviewer feedback / approval email
 - **Live Links & Artifacts:**
-  - Cloud Run Production: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00028-tep`, `ZENDESK_APP_ID=1324967,1320392`)
+  - Cloud Run Production: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00032-zex`, `ZENDESK_APP_ID=1324967,1320392`)
   - Zendesk Marketplace Portal: `https://apps.zendesk.com/apps` (Org `8639`, Public App ID `1324967`, Global OAuth `zdg-rubriccheck-qa`)
   - Live Checkout (`luflow-pay`): `https://pay.luflow.dev/checkout/rubriccheck` | Product Site (`luflow-site`): `https://luflow.dev/rubriccheck/`
   - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck` (`main`)

@@ -2509,7 +2509,7 @@ describe('Red-Team Security, AI Abuse, SSRF, Isolation & Resilience Suite', () =
     const postedNotes: string[] = [];
     const mockZdFetch: typeof fetch = async (url, init) => {
       const u = String(url);
-      if (u.includes('/tickets/999.json') && init?.method === 'PUT') {
+      if (/\/tickets\/\d+\.json/.test(u) && init?.method === 'PUT') {
         const body = JSON.parse(String(init.body ?? '{}')) as {
           ticket?: { comment?: { body?: string; public?: boolean } };
         };
@@ -2551,11 +2551,104 @@ describe('Red-Team Security, AI Abuse, SSRF, Isolation & Resilience Suite', () =
     expect(note).toContain('[RubricCheck PII Guardrail]');
     expect(note).toContain('\nDetected:');
     expect(note).toContain('\nSeverity:');
-    expect(note).toContain('\nNext step:');
+    expect(note).toContain('\nNext step: Review and redact the flagged attachment');
     // Must never leak raw card digits, filenames, or internal stack names
     expect(note).not.toContain('4532');
     expect(note).not.toContain('card_photo.png');
     expect(note.toLowerCase()).not.toContain('gemini');
     expect(note.toLowerCase()).not.toContain('firestore');
+
+    // Re-evaluating the same ticket with a new comment (so fingerprint changes) while the same finding is already flagged must NOT post a duplicate internal note!
+    await orchestrator.evaluateBundle(hydrated, {
+      ticketId: '999',
+      assigneeId: 'agent_9',
+      lastCommentId: 'cmt_1000',
+      transcriptText: 'Customer: Please refund card 4532-0155-8812-3456.\nAgent: Still checking.',
+      attachments: [
+        {
+          attachmentId: '77001',
+          commentId: '88001',
+          filename: 'card_photo.png',
+          mimeType: 'image/png',
+          contentUrl: 'https://notes-org.zendesk.com/attachments/token/fake/?name=card_photo.png',
+          bytes: Buffer.alloc(0),
+        },
+      ],
+      writeBackToZendesk: true,
+      triggerSource: 'manual',
+    });
+    expect(postedNotes).toHaveLength(1);
+
+    // Text-only PII finding must tailor Next step to manual Zendesk text redaction (not sidebar file redact)
+    await orchestrator.evaluateBundle(hydrated, {
+      ticketId: '1001',
+      assigneeId: 'agent_9',
+      lastCommentId: 'cmt_text_only',
+      transcriptText: 'Customer: My SSN is 123-45-6789 and card 4532-0155-8812-3456.\nAgent: Checking.',
+      attachments: [],
+      writeBackToZendesk: true,
+      triggerSource: 'manual',
+    });
+    const textOnlyNote = postedNotes.find((n) => n.includes('Redact the sensitive text'));
+    expect(textOnlyNote).toBeDefined();
+  });
+
+  it('coalesces concurrent evaluations for the same ticket+rubric and returns field-specific rubric validation errors', async () => {
+    const { firestore } = createInMemoryFirestore();
+    const repo = new FirestoreRepository({ databaseId: 'rubriccheck-prod', firestore });
+    const cfg = loadConfig({ NODE_ENV: 'test', ZENDESK_DEV_MODE: 'true' });
+    const testApp = createApp({ config: cfg, repo });
+
+    // 1. Field-specific rubric validation error messages
+    const devRes = await testApp.request('/api/session/dev', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subdomain: 'val-org' }),
+    });
+    const { token } = (await devRes.json()) as { token: string };
+
+    const badTagRes = await testApp.request('/api/rubrics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ ...DEFAULT_SAAS_RUBRIC, excludeTags: ['has spaces'] }),
+    });
+    expect(badTagRes.status).toBe(400);
+    expect(((await badTagRes.json()) as { error: string }).error).toContain('Exclude tags');
+
+    const shortNameRes = await testApp.request('/api/rubrics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ ...DEFAULT_SAAS_RUBRIC, name: 'X' }),
+    });
+    expect(shortNameRes.status).toBe(400);
+    expect(((await shortNameRes.json()) as { error: string }).error).toContain('Rubric name');
+
+    // 2. Concurrent in-flight coalescing consumes only 1 quota unit for simultaneous scans
+    const tenant = (await repo.getTenantBySubdomain('val-org'))!;
+    const orch = new EvaluationOrchestrator(
+      repo,
+      new GeminiDecisionEngine(cfg, fetch, repo),
+      new ZendeskClient(cfg, repo),
+    );
+    const [resA, resB] = await Promise.all([
+      orch.evaluateBundle(tenant, {
+        ticketId: '555',
+        assigneeId: 'a1',
+        lastCommentId: 'c1',
+        transcriptText: 'Customer: Need invoice.\nAgent: Sent invoice PDF!',
+        attachments: [],
+      }),
+      orch.evaluateBundle(tenant, {
+        ticketId: '555',
+        assigneeId: 'a1',
+        lastCommentId: 'c1',
+        transcriptText: 'Customer: Need invoice.\nAgent: Sent invoice PDF!',
+        attachments: [],
+      }),
+    ]);
+    expect(resA.evaluation?.id).toBe(resB.evaluation?.id);
+    expect(resA.cached || resB.cached).toBe(true);
+    const updatedTenant = (await repo.getTenantById(tenant.id))!;
+    expect(updatedTenant.monthlyTicketCount).toBe(1);
   });
 });

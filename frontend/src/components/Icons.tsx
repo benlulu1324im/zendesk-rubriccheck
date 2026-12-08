@@ -202,3 +202,25 @@ export function PlusIcon({ size = 14 }: { size?: number }) {
     </svg>
   );
 }
+
+export function SearchIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="7.2" cy="7.2" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M10.7 10.7L13.6 13.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function CloseIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M4.2 4.2L11.8 11.8M11.8 4.2L4.2 11.8"
+        stroke="currentColor"
+        strokeWidth="1.55"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}

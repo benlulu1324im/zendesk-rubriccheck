@@ -219,7 +219,12 @@ export async function initZafBridge(fallbackTicketId = '10482'): Promise<ZafCont
           await client.invoke('routeTo', 'ticket', id);
           return true;
         } catch {
-          return false;
+          try {
+            await client.invoke('routeTo', 'ticket', Number(id));
+            return true;
+          } catch {
+            return false;
+          }
         }
       };
 

@@ -70,6 +70,8 @@ export function computeContentFingerprint(
 }
 
 export class EvaluationOrchestrator {
+  private readonly inFlightEvaluations = new Map<string, Promise<EvaluationOutcome>>();
+
   constructor(
     private readonly repo: Repository,
     private readonly gemini: GeminiDecisionEngine,
@@ -157,7 +159,33 @@ export class EvaluationOrchestrator {
       brandId: input.brandId,
       groupId: input.groupId,
     });
+    const scanMode: ScanMode = input.scanMode === 'pii_only' ? 'pii_only' : 'full';
+    const inFlightKey = `${tenant.id}:${input.ticketId}:${rubric.id}:${scanMode}`;
+    const existingInFlight = this.inFlightEvaluations.get(inFlightKey);
+    if (existingInFlight) {
+      input.attachments.length = 0;
+      const shared = await existingInFlight;
+      return { ...shared, cached: true };
+    }
 
+    const runPromise = this.runEvaluateBundle(tenant, input, rubric, planDef, scanMode);
+    this.inFlightEvaluations.set(inFlightKey, runPromise);
+    try {
+      return await runPromise;
+    } finally {
+      if (this.inFlightEvaluations.get(inFlightKey) === runPromise) {
+        this.inFlightEvaluations.delete(inFlightKey);
+      }
+    }
+  }
+
+  private async runEvaluateBundle(
+    tenant: TenantRecord,
+    input: EvaluateInputBundle,
+    rubric: RubricRecord,
+    planDef: (typeof PLAN_CATALOG)[TenantRecord['planTier']],
+    scanMode: ScanMode,
+  ): Promise<EvaluationOutcome> {
     // Honor admin exclusion tags on automatic webhook triggers (zero API cost, zero quota)
     if (input.triggerSource === 'webhook' && rubric.excludeTags.length > 0 && input.tags?.length) {
       const excludedSet = new Set(rubric.excludeTags.map((t) => t.toLowerCase()));
@@ -180,7 +208,6 @@ export class EvaluationOrchestrator {
       }
     }
 
-    const scanMode: ScanMode = input.scanMode === 'pii_only' ? 'pii_only' : 'full';
     const piiOnly = scanMode === 'pii_only';
 
     const attachmentIds =
@@ -367,8 +394,12 @@ export class EvaluationOrchestrator {
 
     const piiFindings: PiiFindingRecord[] = [];
     const autoRedactedAttachmentIds: string[] = [];
+    const newlyFlaggedFindings: PiiFindingRecord[] = [];
 
     if (computed.piiDetected) {
+      const priorFindings = await this.repo.listPiiFindingsForTicket(tenant.id, input.ticketId);
+      const priorStatusByAtt = new Map(priorFindings.map((f) => [f.attachmentId, f.status]));
+
       for (const att of targetedPiiAttachments) {
         let status: PiiFindingRecord['status'] = 'flagged';
         if (
@@ -392,6 +423,7 @@ export class EvaluationOrchestrator {
           }
         }
 
+        const prevStatus = priorStatusByAtt.get(att.attachmentId);
         // Data Minimization: store ONLY commentId + attachmentId (zero attachmentUrl / filename persisted)
         const finding = await this.repo.upsertPiiFinding({
           tenantId: tenant.id,
@@ -405,6 +437,9 @@ export class EvaluationOrchestrator {
           status,
         });
         piiFindings.push(finding);
+        if (finding.status === 'flagged' && prevStatus !== 'flagged' && prevStatus !== 'redacted') {
+          newlyFlaggedFindings.push(finding);
+        }
       }
     }
 
@@ -436,11 +471,10 @@ export class EvaluationOrchestrator {
       }
 
       let internalNote: string | undefined;
-      const alreadyNotified = input.transcriptText.includes('[RubricCheck PII Guardrail]');
       if (
         computed.piiDetected &&
         rubric.autoTagConfig.addInternalNoteOnPii &&
-        (!alreadyNotified || autoRedactedAttachmentIds.length > 0)
+        (autoRedactedAttachmentIds.length > 0 || newlyFlaggedFindings.length > 0)
       ) {
         const cats = computed.piiResults
           .filter((r) => r.flagged)
@@ -448,6 +482,9 @@ export class EvaluationOrchestrator {
           .join(', ');
         const severityLabel =
           computed.piiSeverity.charAt(0).toUpperCase() + computed.piiSeverity.slice(1);
+        const hasFlaggedFileAttachment = newlyFlaggedFindings.some(
+          (f) => f.commentId !== '0' && /^\d+$/.test(f.attachmentId),
+        );
         internalNote =
           autoRedactedAttachmentIds.length > 0
             ? [
@@ -459,7 +496,9 @@ export class EvaluationOrchestrator {
                 '[RubricCheck PII Guardrail] Sensitive data detected',
                 `Detected: ${cats}`,
                 `Severity: ${severityLabel}`,
-                'Next step: Review and redact from the RubricCheck sidebar.',
+                hasFlaggedFileAttachment
+                  ? 'Next step: Review and redact the flagged attachment in the RubricCheck sidebar.'
+                  : 'Next step: Redact the sensitive text in Zendesk, then dismiss the alert in the RubricCheck sidebar.',
               ].join('\n');
       }
 
