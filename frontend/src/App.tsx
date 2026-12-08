@@ -30,6 +30,7 @@ function parseBootParams(): {
   sessionToken: string;
   ticketId: string;
   subdomain: string;
+  devRole?: 'admin' | 'agent';
   hidePreviewBar: boolean;
 } {
   const query = new URLSearchParams(window.location.search);
@@ -44,8 +45,10 @@ function parseBootParams(): {
     (query.get('subdomain') || 'acme-support')
       .toLowerCase()
       .replace(/[^a-z0-9-]/g, '') || 'acme-support';
+  const roleParam = query.get('role');
+  const devRole = roleParam === 'agent' || roleParam === 'admin' ? roleParam : undefined;
   const hidePreviewBar = query.get('embed') === '1';
-  return { view: viewParam, tab, sessionToken, ticketId, subdomain, hidePreviewBar };
+  return { view: viewParam, tab, sessionToken, ticketId, subdomain, devRole, hidePreviewBar };
 }
 
 export function App() {
@@ -65,6 +68,7 @@ export function App() {
   );
   const [bootError, setBootError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const userRoleRef = useRef<'admin' | 'agent' | undefined>(undefined);
   const zafResizeRef = useRef<(heightPx: number) => void>(() => {});
   const zafOpenNavBarRef = useRef<(tab?: string) => Promise<boolean>>(async () => false);
   const zafOpenTicketRef = useRef<(ticketId: string) => Promise<boolean>>(async () => false);
@@ -130,7 +134,9 @@ export function App() {
     if (view !== 'dashboard') return;
     return subscribeNavTabHandoff((rawTab) => {
       const next = normalizeDashTab(rawTab);
-      if (next) setDashTab(next);
+      if (next) {
+        setDashTab(next === 'billing' && userRoleRef.current === 'agent' ? 'overview' : next);
+      }
     });
   }, [view]);
 
@@ -164,13 +170,17 @@ export function App() {
       unsubscribePane = bridge.onPaneActivated(() => {
         if (!active) return;
         const pending = normalizeDashTab(consumePendingNavTab());
-        if (pending) setDashTab(pending);
+        if (pending) {
+          setDashTab(
+            pending === 'billing' && userRoleRef.current === 'agent' ? 'overview' : pending,
+          );
+        }
       });
 
       let client = api;
       if (!client) {
         try {
-          const dev = await ApiClient.bootstrapDevSession(initial.subdomain);
+          const dev = await ApiClient.bootstrapDevSession(initial.subdomain, initial.devRole);
           if (!active) return;
           client = new ApiClient(dev.token);
           setSubdomain(dev.subdomain);
@@ -184,9 +194,14 @@ export function App() {
       try {
         const ov = await client.getOverview();
         if (!active) return;
+        const resolvedRole = ov.currentUser?.role ?? 'agent';
+        userRoleRef.current = resolvedRole;
         setBootOverview(ov);
         setSubdomain(ov.tenant.zendeskSubdomain);
         setOauthConnected(ov.tenant.oauthConnected);
+        if (resolvedRole !== 'admin') {
+          setDashTab((prev) => (prev === 'billing' ? 'overview' : prev));
+        }
       } catch {
         // Handled cleanly inside individual views
       }
@@ -206,7 +221,9 @@ export function App() {
 
   const handleOpenDashboardFromSidebar = useCallback(
     async (targetTab?: DashTab) => {
-      const resolvedTab: DashTab = targetTab ?? 'overview';
+      const requestedTab: DashTab = targetTab ?? 'overview';
+      const resolvedTab: DashTab =
+        requestedTab === 'billing' && userRoleRef.current !== 'admin' ? 'overview' : requestedTab;
       if (inZendesk) {
         const routed = await zafOpenNavBarRef.current(resolvedTab);
         if (routed) {
@@ -297,6 +314,7 @@ export function App() {
           ticketId={ticketId}
           subdomain={subdomain}
           oauthConnected={oauthConnected}
+          userRole={bootOverview?.currentUser?.role}
           inZendesk={isEmbedded}
           standaloneFrame={showPreviewBar}
           onResize={handleSidebarResize}

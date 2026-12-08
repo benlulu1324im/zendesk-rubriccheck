@@ -130,9 +130,13 @@ export class EvaluationOrchestrator {
   async evaluateLiveZendeskTicket(
     tenant: TenantRecord,
     ticketId: string,
-    opts: { rubricId?: string; triggerSource?: 'webhook' | 'manual' } = {},
+    opts: { rubricId?: string; triggerSource?: 'webhook' | 'manual'; scanMode?: ScanMode } = {},
   ): Promise<EvaluationOutcome> {
     const bundle = await this.zendesk.fetchTicketBundle(tenant, ticketId);
+    const bundleStatus = (bundle.status ?? '').toLowerCase();
+    const isClosedOrSolved = bundleStatus === 'solved' || bundleStatus === 'closed';
+    const effectiveScanMode: ScanMode =
+      opts.scanMode === 'pii_only' && !isClosedOrSolved ? 'pii_only' : 'full';
     return this.evaluateBundle(tenant, {
       ticketId: bundle.ticketId,
       assigneeId: bundle.assigneeId,
@@ -141,11 +145,12 @@ export class EvaluationOrchestrator {
       lastCommentId: bundle.lastCommentId,
       attachmentIds: bundle.attachmentIds,
       tags: bundle.tags,
-      transcriptText: bundle.transcriptText,
+      transcriptText: effectiveScanMode === 'pii_only' ? '' : bundle.transcriptText,
       attachments: bundle.attachments,
       rubricId: opts.rubricId,
       writeBackToZendesk: true,
       triggerSource: opts.triggerSource ?? 'manual',
+      scanMode: effectiveScanMode,
     });
   }
 
@@ -210,6 +215,23 @@ export class EvaluationOrchestrator {
 
     const piiOnly = scanMode === 'pii_only';
 
+    // In pii_only mode (e.g. open-ticket attachment webhook with non-image/non-PDF files), skip cleanly at 0 quota
+    if (piiOnly && input.attachments.length === 0) {
+      const [latest, piiFindings] = await Promise.all([
+        this.repo.getLatestEvaluationForTicket(tenant.id, input.ticketId),
+        this.repo.listPiiFindingsForTicket(tenant.id, input.ticketId),
+      ]);
+      return {
+        evaluation: latest,
+        piiFindings,
+        autoRedactedAttachmentIds: [],
+        cached: false,
+        skipped: true,
+        skipReason: 'no_scannable_attachments',
+        quota: { used: tenant.monthlyTicketCount, limit: planDef.monthlyTicketLimit },
+      };
+    }
+
     const attachmentIds =
       input.attachmentIds ?? input.attachments.map((a) => String(a.attachmentId));
     const contentFingerprint = computeContentFingerprint(
@@ -217,13 +239,18 @@ export class EvaluationOrchestrator {
       attachmentIds,
       rubric.updatedAt,
     );
+    const fullContentFingerprint = piiOnly
+      ? computeContentFingerprint(`full:${input.lastCommentId}`, attachmentIds, rubric.updatedAt)
+      : contentFingerprint;
 
-    // Zero-bias exact fingerprint cache: identical comment + attachments + rubric => $0 & 0 quota
+    // Zero-bias exact fingerprint cache: identical comment + attachments + rubric => $0 & 0 quota.
+    // Also prevents a delayed pii_only attachment webhook from overwriting an already-fresh full QA evaluation.
     const existingLatest = await this.repo.getLatestEvaluationForTicket(tenant.id, input.ticketId);
     if (
       existingLatest &&
-      existingLatest.contentFingerprint === contentFingerprint &&
-      existingLatest.rubricId === rubric.id
+      existingLatest.rubricId === rubric.id &&
+      (existingLatest.contentFingerprint === contentFingerprint ||
+        (piiOnly && existingLatest.contentFingerprint === fullContentFingerprint))
     ) {
       input.attachments.length = 0;
       const piiFindings = await this.repo.listPiiFindingsForTicket(tenant.id, input.ticketId);
@@ -490,7 +517,9 @@ export class EvaluationOrchestrator {
             ? [
                 '[RubricCheck PII Guardrail] Attachment auto-redacted',
                 `Detected: ${cats}`,
-                `Action: ${autoRedactedAttachmentIds.length} attachment${autoRedactedAttachmentIds.length === 1 ? '' : 's'} permanently removed · QA Score ${computed.overallScore}/100`,
+                piiOnly
+                  ? `Action: ${autoRedactedAttachmentIds.length} attachment${autoRedactedAttachmentIds.length === 1 ? '' : 's'} permanently removed`
+                  : `Action: ${autoRedactedAttachmentIds.length} attachment${autoRedactedAttachmentIds.length === 1 ? '' : 's'} permanently removed · QA Score ${computed.overallScore}/100`,
               ].join('\n')
             : [
                 '[RubricCheck PII Guardrail] Sensitive data detected',

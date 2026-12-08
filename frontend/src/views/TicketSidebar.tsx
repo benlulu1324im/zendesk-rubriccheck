@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { PII_CATEGORY_META, type PlanTier } from '@rubriccheck/shared';
-import type { ApiClient, EvaluationDTO, PiiFindingDTO } from '../lib/api';
+import { PII_CATEGORY_META } from '@rubriccheck/shared';
+import type { ApiClient, EvaluationDTO, PiiFindingDTO, TicketQuotaDTO } from '../lib/api';
 import { buildManualScanSample } from '../lib/samples';
 import { formatEvaluatedLabel } from '../lib/time';
 import type { DashTab } from './Dashboard';
@@ -20,6 +20,7 @@ interface Props {
   ticketId: string;
   subdomain: string;
   oauthConnected: boolean;
+  userRole?: 'admin' | 'agent';
   inZendesk?: boolean;
   standaloneFrame?: boolean;
   onResize?: (heightPx: number) => void;
@@ -32,6 +33,7 @@ export function TicketSidebar({
   ticketId,
   subdomain,
   oauthConnected,
+  userRole,
   inZendesk = false,
   standaloneFrame = false,
   onResize,
@@ -41,10 +43,9 @@ export function TicketSidebar({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [evaluation, setEvaluation] = useState<EvaluationDTO | null>(null);
   const [findings, setFindings] = useState<PiiFindingDTO[]>([]);
-  const [quota, setQuota] = useState<{ used: number; limit: number; planTier: PlanTier }>({
-    used: 0,
-    limit: 100,
-    planTier: 'free',
+  const [resolvedRole, setResolvedRole] = useState<'admin' | 'agent'>(userRole ?? 'agent');
+  const [quota, setQuota] = useState<TicketQuotaDTO>({
+    exhausted: false,
   });
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
@@ -110,6 +111,12 @@ export function TicketSidebar({
   }, [loading, scanning, evaluation, findings, expandedCriterionId, confirmingId, error, syncHeight]);
 
   useEffect(() => {
+    if (userRole) {
+      setResolvedRole(userRole);
+    }
+  }, [userRole]);
+
+  useEffect(() => {
     let cancelled = false;
 
     async function loadTicketState() {
@@ -121,6 +128,9 @@ export function TicketSidebar({
         if (cancelled) return;
         setEvaluation(data.evaluation);
         setFindings(data.piiFindings);
+        if (data.currentUser?.role) {
+          setResolvedRole(data.currentUser.role);
+        }
         setQuota(data.quota);
       } catch (err) {
         if (!cancelled) setError((err as Error).message);
@@ -147,12 +157,16 @@ export function TicketSidebar({
         setEvaluation(res.evaluation);
         setFindings(res.piiFindings);
         setWasCached(Boolean(res.cached));
-        setQuota((q) => ({ ...q, used: res.quota.used, limit: res.quota.limit }));
+        setQuota((q) => ({ ...q, ...res.quota }));
         if (res.evaluation) {
+          const isPiiOnlyRes =
+            res.evaluation.scanMode === 'pii_only' || res.evaluation.criteriaResults.length === 0;
           onNotify(
-            res.cached
-              ? `Ticket #${ticketId} unchanged (cached score ${res.evaluation.overallScore}/100)`
-              : `Ticket #${ticketId} scored ${res.evaluation.overallScore}/100`,
+            isPiiOnlyRes
+              ? `PII Guardrail scanned on #${ticketId}`
+              : res.cached
+                ? `Ticket #${ticketId} unchanged (cached score ${res.evaluation.overallScore}/100)`
+                : `Ticket #${ticketId} scored ${res.evaluation.overallScore}/100`,
           );
         }
       } else {
@@ -177,7 +191,7 @@ export function TicketSidebar({
         setEvaluation(res.evaluation);
         setFindings(res.piiFindings);
         setWasCached(Boolean(res.cached));
-        setQuota((q) => ({ ...q, used: res.quota.used, limit: res.quota.limit }));
+        setQuota((q) => ({ ...q, ...res.quota }));
         if (res.evaluation) {
           onNotify(
             res.evaluation.piiDetected
@@ -223,18 +237,33 @@ export function TicketSidebar({
     }
   }
 
+  const isAdmin = resolvedRole === 'admin';
   const openFindings = findings.filter((f) => f.status === 'flagged');
   const redactedFindings = findings.filter((f) => f.status === 'redacted');
-  const quotaPct = Math.min(100, Math.round((quota.used / Math.max(1, quota.limit)) * 100));
-  const quotaExhausted = quota.used >= quota.limit;
+  const isPiiOnlyEval = Boolean(
+    evaluation && (evaluation.scanMode === 'pii_only' || evaluation.criteriaResults.length === 0),
+  );
+  const hasAdminQuotaMetrics =
+    isAdmin &&
+    typeof quota.used === 'number' &&
+    typeof quota.limit === 'number' &&
+    Boolean(quota.planTier);
+  const quotaUsed = typeof quota.used === 'number' ? quota.used : 0;
+  const quotaLimit = typeof quota.limit === 'number' ? quota.limit : 1;
+  const quotaPct = Math.min(100, Math.round((quotaUsed / Math.max(1, quotaLimit)) * 100));
+  const quotaExhausted = Boolean(
+    quota.exhausted ||
+      (typeof quota.used === 'number' && typeof quota.limit === 'number' && quota.used >= quota.limit),
+  );
 
-  const statusBadge = evaluation
-    ? evaluation.hasCriticalFail
-      ? { label: 'Critical fail', cls: 'badge-danger' }
-      : evaluation.passed
-        ? { label: 'Pass', cls: 'badge-pass' }
-        : { label: 'Needs coaching', cls: 'badge-warn' }
-    : null;
+  const statusBadge =
+    evaluation && !isPiiOnlyEval
+      ? evaluation.hasCriticalFail
+        ? { label: 'Critical fail', cls: 'badge-danger' }
+        : evaluation.passed
+          ? { label: 'Pass', cls: 'badge-pass' }
+          : { label: 'Needs coaching', cls: 'badge-warn' }
+      : null;
 
   const scoreBarColor = evaluation
     ? evaluation.hasCriticalFail
@@ -260,11 +289,11 @@ export function TicketSidebar({
         <button
           type="button"
           className="btn btn-ghost btn-xs"
-          disabled={scanning || (quotaExhausted && !evaluation)}
+          disabled={scanning || (quotaExhausted && (!evaluation || isPiiOnlyEval))}
           onClick={() => void handleScan(oauthConnected ? 'live' : 'demo-pii')}
         >
           <RefreshIcon size={13} spin={scanning} />
-          {scanning ? 'Scanning' : evaluation ? 'Re-scan' : 'Scan'}
+          {scanning ? 'Scanning' : !evaluation ? 'Scan' : isPiiOnlyEval ? 'Run QA' : 'Re-scan'}
         </button>
       </header>
 
@@ -406,6 +435,63 @@ export function TicketSidebar({
                     </button>
                   )}
                 </div>
+              </section>
+            ) : isPiiOnlyEval ? (
+              <section className="sb-block sb-pii-only-block">
+                <div className="sb-pii-only-head">
+                  <span
+                    className={`sb-pii-only-icon ${
+                      openFindings.length > 0 ? 'danger' : 'safe'
+                    }`}
+                  >
+                    {openFindings.length > 0 ? (
+                      <ShieldAlertIcon size={16} />
+                    ) : redactedFindings.length > 0 ? (
+                      <CheckIcon size={15} />
+                    ) : (
+                      <ShieldCheckIcon size={16} />
+                    )}
+                  </span>
+                  <div className="sb-pii-only-copy">
+                    <div className="sb-pii-only-title-row">
+                      <h2 className="sb-pii-only-title">PII Guardrail scanned</h2>
+                      <span
+                        className={`badge ${
+                          openFindings.length > 0
+                            ? 'badge-danger'
+                            : redactedFindings.length > 0
+                              ? 'badge-pass'
+                              : 'badge-neutral'
+                        }`}
+                      >
+                        {openFindings.length > 0
+                          ? 'PII flagged'
+                          : redactedFindings.length > 0
+                            ? `${redactedFindings.length} redacted`
+                            : 'Clear'}
+                      </span>
+                    </div>
+                    <p className="sb-pii-only-sub">QA score runs on solve.</p>
+                  </div>
+                </div>
+
+                <div className="sb-meta-line">
+                  <span className="num">
+                    {formatEvaluatedLabel(evaluation.evaluatedAt)} · {evaluation.attachmentCount}{' '}
+                    attachment{evaluation.attachmentCount === 1 ? '' : 's'} · In-memory scan
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  className={`btn ${
+                    openFindings.length > 0 ? 'btn-secondary' : 'btn-primary'
+                  } btn-sm sb-pii-only-cta`}
+                  disabled={scanning || quotaExhausted}
+                  onClick={() => void handleScan(oauthConnected ? 'live' : 'demo-clean')}
+                >
+                  {scanning ? 'Running QA…' : 'Run full QA now'}
+                </button>
               </section>
             ) : (
               <>
@@ -565,46 +651,67 @@ export function TicketSidebar({
       <footer className="sb-footer">
         {quotaExhausted && (
           <div className="sb-quota-alert">
-            <span>Monthly quota reached</span>
-            <button
-              type="button"
-              className="btn-link"
-              onClick={() => onOpenDashboard('billing')}
-            >
-              Upgrade
-            </button>
+            {isAdmin ? (
+              <>
+                <span>Monthly quota reached</span>
+                <button
+                  type="button"
+                  className="btn-link"
+                  onClick={() => onOpenDashboard('billing')}
+                >
+                  Upgrade
+                </button>
+              </>
+            ) : (
+              <span>Monthly evaluation limit reached · Contact your Zendesk admin</span>
+            )}
           </div>
         )}
 
-        <div className="sb-quota-row">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, textTransform: 'capitalize' }}>
-            {quota.planTier} plan
-            <InfoTooltip
-              label="Quota information"
-              text="Monthly unique ticket evaluations. Re-scanning an unchanged ticket uses cached results at 0 quota."
-            />
-          </span>
-          <span className="num">
-            {quota.used.toLocaleString()} / {quota.limit.toLocaleString()}
-          </span>
-        </div>
-        <div className="sb-meter" style={{ marginTop: 6 }}>
-          <div
-            className="sb-meter-fill"
-            style={{
-              width: `${quotaPct}%`,
-              minWidth: quota.used > 0 ? 6 : 0,
-              background:
-                quotaPct >= 95
-                  ? 'var(--zd-danger-bg)'
-                  : quotaPct >= 80
-                    ? 'var(--zd-warning-bg)'
-                    : 'var(--zd-meter-primary)',
-            }}
-          />
-        </div>
+        {hasAdminQuotaMetrics && (
+          <>
+            <div className="sb-quota-row">
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  textTransform: 'capitalize',
+                }}
+              >
+                {quota.planTier} plan
+                <InfoTooltip
+                  label="Quota information"
+                  text="Monthly unique ticket evaluations. Re-scanning an unchanged ticket uses cached results at 0 quota."
+                />
+              </span>
+              <span className="num">
+                {quotaUsed.toLocaleString()} / {quotaLimit.toLocaleString()}
+              </span>
+            </div>
+            <div className="sb-meter" style={{ marginTop: 6 }}>
+              <div
+                className="sb-meter-fill"
+                style={{
+                  width: `${quotaPct}%`,
+                  minWidth: quotaUsed > 0 ? 6 : 0,
+                  background:
+                    quotaPct >= 95
+                      ? 'var(--zd-danger-bg)'
+                      : quotaPct >= 80
+                        ? 'var(--zd-warning-bg)'
+                        : 'var(--zd-meter-primary)',
+                }}
+              />
+            </div>
+          </>
+        )}
 
-        <div className="sb-footer-actions">
+        <div
+          className={`sb-footer-actions ${
+            !hasAdminQuotaMetrics && !quotaExhausted ? 'sb-footer-actions-compact' : ''
+          }`}
+        >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <LockIcon size={11} />
             Zero storage · {subdomain}

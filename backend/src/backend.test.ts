@@ -2651,4 +2651,416 @@ describe('Red-Team Security, AI Abuse, SSRF, Isolation & Resilience Suite', () =
     const updatedTenant = (await repo.getTenantById(tenant.id))!;
     expect(updatedTenant.monthlyTicketCount).toBe(1);
   });
+
+  it('hides planTier/used/limit from regular agents in ticket endpoints and tailors exhausted-quota copy (A.1)', async () => {
+    const { firestore } = createInMemoryFirestore();
+    const repo = new FirestoreRepository({ databaseId: 'rubriccheck-prod', firestore });
+    const cfg = loadConfig({ NODE_ENV: 'test', ZENDESK_DEV_MODE: 'true' });
+    const testApp = createApp({ config: cfg, repo });
+
+    const adminRes = await testApp.request('/api/session/dev', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subdomain: 'role-iso-org', userRole: 'admin', userName: 'QA Admin' }),
+    });
+    const { token: adminToken } = (await adminRes.json()) as { token: string };
+
+    const agentRes = await testApp.request('/api/session/dev', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subdomain: 'role-iso-org', userRole: 'agent', userName: 'Frontline Agent' }),
+    });
+    const { token: agentToken } = (await agentRes.json()) as { token: string };
+
+    // 1. Admin gets full quota telemetry + role: 'admin'
+    const adminTicketRes = await testApp.request('/api/tickets/101/evaluation', {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(adminTicketRes.status).toBe(200);
+    const adminBody = (await adminTicketRes.json()) as {
+      currentUser: { role: string; name: string };
+      quota: Record<string, unknown>;
+    };
+    expect(adminBody.currentUser).toEqual({ role: 'admin', name: 'QA Admin' });
+    expect(adminBody.quota).toEqual({ used: 0, limit: 100, planTier: 'free', exhausted: false });
+
+    // 2. Agent gets ONLY { exhausted: boolean } + role: 'agent' (ZERO planTier/used/limit)
+    const agentTicketRes = await testApp.request('/api/tickets/101/evaluation', {
+      headers: { Authorization: `Bearer ${agentToken}` },
+    });
+    expect(agentTicketRes.status).toBe(200);
+    const agentBody = (await agentTicketRes.json()) as {
+      currentUser: { role: string; name: string };
+      quota: Record<string, unknown>;
+    };
+    expect(agentBody.currentUser).toEqual({ role: 'agent', name: 'Frontline Agent' });
+    expect(agentBody.quota).toEqual({ exhausted: false });
+    expect(agentBody.quota).not.toHaveProperty('planTier');
+    expect(agentBody.quota).not.toHaveProperty('used');
+    expect(agentBody.quota).not.toHaveProperty('limit');
+
+    // 3. Agent simulate response also masks used/limit/planTier
+    const agentSimRes = await testApp.request('/api/tickets/simulate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${agentToken}` },
+      body: JSON.stringify({
+        ticketId: '101',
+        lastCommentId: 'cmt_agent_1',
+        transcriptText: 'Customer: How do I reset my password?\nAgent: Use the Forgot Password link on login.',
+        attachments: [],
+      }),
+    });
+    expect(agentSimRes.status).toBe(200);
+    const agentSimBody = (await agentSimRes.json()) as { quota: Record<string, unknown> };
+    expect(agentSimBody.quota).toEqual({ exhausted: false });
+    expect(agentSimBody.quota).not.toHaveProperty('used');
+    expect(agentSimBody.quota).not.toHaveProperty('limit');
+
+    // 4. Exhaust free quota (100/100) -> agent sees exhausted: true and calm admin-contact message (no Billing/Upgrade link)
+    const tenant = (await repo.getTenantBySubdomain('role-iso-org'))!;
+    for (let i = 0; i < 99; i++) {
+      await repo.consumeTicketQuota(tenant.id);
+    }
+
+    const exhaustedAgentGet = (await (
+      await testApp.request('/api/tickets/101/evaluation', {
+        headers: { Authorization: `Bearer ${agentToken}` },
+      })
+    ).json()) as { quota: Record<string, unknown> };
+    expect(exhaustedAgentGet.quota).toEqual({ exhausted: true });
+    expect(exhaustedAgentGet.quota).not.toHaveProperty('planTier');
+
+    const exhaustedAgentSim = await testApp.request('/api/tickets/simulate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${agentToken}` },
+      body: JSON.stringify({
+        ticketId: '102',
+        lastCommentId: 'cmt_agent_2',
+        transcriptText: 'Customer: Another question.\nAgent: Answering now.',
+        attachments: [],
+      }),
+    });
+    expect(exhaustedAgentSim.status).toBe(402);
+    const exhaustedErr = (await exhaustedAgentSim.json()) as { error: string; code: string };
+    expect(exhaustedErr.code).toBe('QUOTA_EXCEEDED');
+    expect(exhaustedErr.error).toContain('Contact your Zendesk admin');
+    expect(exhaustedErr.error.toLowerCase()).not.toContain('billing');
+    expect(exhaustedErr.error.toLowerCase()).not.toContain('upgrade');
+  });
+
+  it('runs pii_only on open-ticket attachment webhooks (no early QA tags/score) and upgrades to full QA on solve (A.2)', async () => {
+    const { firestore } = createInMemoryFirestore();
+    const repo = new FirestoreRepository({ databaseId: 'rubriccheck-prod', firestore });
+    const cfg = loadConfig({ NODE_ENV: 'test', ZENDESK_DEV_MODE: 'true' });
+
+    const tenant = await repo.getOrCreateTenant('open-pii-org');
+    const webhookSecret = 'whsec_test_open_pii_secret_12345';
+    await repo.updateTenantOAuth(tenant.id, {
+      accessTokenEnc: encryptSecret('tok_open_pii', cfg.encryptionKey),
+      refreshTokenEnc: null,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    await repo.updateTenantWebhook(
+      tenant.id,
+      'wh_open_pii_1',
+      encryptSecret(webhookSecret, cfg.encryptionKey),
+    );
+    await repo.updateTenantBilling('open-pii-org', { planTier: 'scale', paddleStatus: 'active' });
+
+    const validPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    let ticketStatus: 'open' | 'solved' = 'open';
+    let includeAgentReply = false;
+    let attachmentDeleted = false;
+    let ticketTags: string[] = [];
+    const postedNotes: string[] = [];
+    const appliedTagSnapshots: Array<{ additional?: string[]; tags?: string[] }> = [];
+
+    const mockZdFetch: typeof fetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes('/api/v2/tickets/777.json') && (!init?.method || init.method === 'GET')) {
+        return new Response(
+          JSON.stringify({
+            ticket: {
+              id: 777,
+              status: ticketStatus,
+              subject: 'Payment verification',
+              assignee_id: 901,
+              tags: ticketTags,
+            },
+            users: [
+              { id: 101, name: 'Customer Jane', role: 'end-user' },
+              { id: 901, name: 'Agent Alex', role: 'agent' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (u.includes('/api/v2/tickets/777/comments.json')) {
+        const comments: Array<Record<string, unknown>> = [
+          {
+            id: 5001,
+            author_id: 101,
+            public: true,
+            created_at: '2026-12-08T01:00:00Z',
+            body: 'Attached my card photo for billing check.',
+            attachments: [
+              {
+                id: 8801,
+                file_name: 'credit_card_photo.png',
+                content_url: 'https://open-pii-org.zendesk.com/attachments/token/abc/?name=credit_card_photo.png',
+                content_type: 'image/png',
+                size: validPng.byteLength,
+                deleted: attachmentDeleted,
+              },
+            ],
+          },
+        ];
+        if (includeAgentReply) {
+          comments.push({
+            id: 5002,
+            author_id: 901,
+            public: true,
+            created_at: '2026-12-08T01:05:00Z',
+            body: 'Thank you! I verified your invoice and safely processed your request.',
+            attachments: [],
+          });
+        }
+        return new Response(JSON.stringify({ comments }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (u.includes('/attachments/token/abc/')) {
+        return new Response(validPng, { status: 200, headers: { 'Content-Type': 'image/png' } });
+      }
+      if (u.includes('/api/v2/tickets/777/tags.json') && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { tags?: string[] };
+        const added = body.tags ?? [];
+        ticketTags = Array.from(new Set([...ticketTags, ...added]));
+        appliedTagSnapshots.push({ additional: added });
+        return new Response(JSON.stringify({ tags: ticketTags }), { status: 200 });
+      }
+      if (u.includes('/api/v2/tickets/777/tags.json') && init?.method === 'DELETE') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { tags?: string[] };
+        const removed = new Set(body.tags ?? []);
+        ticketTags = ticketTags.filter((t) => !removed.has(t));
+        appliedTagSnapshots.push({ tags: [...ticketTags] });
+        return new Response(JSON.stringify({ tags: ticketTags }), { status: 200 });
+      }
+      if (u.includes('/api/v2/tickets/777.json') && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body ?? '{}')) as {
+          ticket?: { comment?: { body?: string } };
+        };
+        if (body.ticket?.comment?.body) {
+          postedNotes.push(body.ticket.comment.body);
+        }
+        return new Response(JSON.stringify({ ticket: { id: 777, tags: ticketTags } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    };
+
+    const signZdWebhook = (rawBody: string, ts: string) =>
+      crypto.createHmac('sha256', webhookSecret).update(`${ts}${rawBody}`, 'utf8').digest('base64');
+
+    const testApp = createApp({
+      config: cfg,
+      repo,
+      zendesk: new ZendeskClient(cfg, repo, mockZdFetch),
+      gemini: new GeminiDecisionEngine(cfg, fetch, repo),
+    });
+
+    // Step 1: Open-ticket attachment webhook -> MUST run pii_only (NO QA tags, NO criteriaResults, instant PII alert)
+    const openAttachBody = JSON.stringify({
+      type: 'zen:event-type:ticket.attachment_linked_to_comment',
+      detail: { id: '777', status: 'OPEN' },
+      event: { comment: { id: '5001', attachments: [{ id: '8801' }] } },
+    });
+    const ts1 = new Date().toISOString();
+    const resOpen = await testApp.request('/webhooks/zendesk?subdomain=open-pii-org', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Zendesk-Webhook-Signature-Timestamp': ts1,
+        'X-Zendesk-Webhook-Signature': signZdWebhook(openAttachBody, ts1),
+        'X-Zendesk-Webhook-Invocation-Id': 'inv_open_att_1',
+      },
+      body: openAttachBody,
+    });
+    expect(resOpen.status).toBe(200);
+
+    const piiOnlyEval = await repo.getLatestEvaluationForTicket(tenant.id, '777');
+    expect(piiOnlyEval).toBeTruthy();
+    expect(piiOnlyEval!.scanMode).toBe('pii_only');
+    expect(piiOnlyEval!.criteriaResults).toEqual([]);
+    expect(piiOnlyEval!.piiDetected).toBe(true);
+    expect(ticketTags).toContain('rc_pii_exposed');
+    expect(ticketTags).not.toContain('rc_qa_pass');
+    expect(ticketTags).not.toContain('rc_qa_review');
+    expect(postedNotes).toHaveLength(1);
+    expect(postedNotes[0]).toContain('[RubricCheck PII Guardrail]');
+    expect(postedNotes[0]).not.toContain('QA Score');
+
+    // Step 2: Ticket is solved -> status_changed webhook upgrades to FULL QA + writes QA tag, zero duplicate PII note
+    ticketStatus = 'solved';
+    includeAgentReply = true;
+    const solveBody = JSON.stringify({
+      type: 'zen:event-type:ticket.status_changed',
+      detail: { id: '777', status: 'SOLVED' },
+      event: { current: 'SOLVED', previous: 'OPEN' },
+    });
+    const ts2 = new Date().toISOString();
+    const resSolve = await testApp.request('/webhooks/zendesk?subdomain=open-pii-org', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Zendesk-Webhook-Signature-Timestamp': ts2,
+        'X-Zendesk-Webhook-Signature': signZdWebhook(solveBody, ts2),
+        'X-Zendesk-Webhook-Invocation-Id': 'inv_solve_2',
+      },
+      body: solveBody,
+    });
+    expect(resSolve.status).toBe(200);
+
+    const fullEval = await repo.getLatestEvaluationForTicket(tenant.id, '777');
+    expect(fullEval).toBeTruthy();
+    expect(fullEval!.scanMode).toBe('full');
+    expect(fullEval!.criteriaResults.length).toBeGreaterThan(0);
+    expect(fullEval!.overallScore).toBeGreaterThan(0);
+    expect(ticketTags.includes('rc_qa_pass') || ticketTags.includes('rc_qa_review')).toBe(true);
+    // Already-flagged attachment MUST NOT spam a second identical PII note
+    expect(postedNotes).toHaveLength(1);
+
+    // Step 2b: A delayed pii_only attachment webhook for the exact same solved comment MUST NOT overwrite the full evaluation!
+    const quotaBeforeDelayed = (await repo.getTenantById(tenant.id))!.monthlyTicketCount;
+    const delayedOrch = new EvaluationOrchestrator(
+      repo,
+      new GeminiDecisionEngine(cfg, fetch, repo),
+      new ZendeskClient(cfg, repo, mockZdFetch),
+    );
+    const delayedRes = await delayedOrch.evaluateBundle((await repo.getTenantById(tenant.id))!, {
+      ticketId: '777',
+      assigneeId: '901',
+      lastCommentId: '5002',
+      attachmentIds: ['8801'],
+      transcriptText: '',
+      attachments: [
+        {
+          attachmentId: '8801',
+          commentId: '5001',
+          filename: 'credit_card_photo.png',
+          contentUrl: 'https://open-pii-org.zendesk.com/attachments/token/abc/?name=credit_card_photo.png',
+          mimeType: 'image/png',
+          bytes: validPng,
+        },
+      ],
+      writeBackToZendesk: false,
+      triggerSource: 'webhook',
+      scanMode: 'pii_only',
+    });
+    expect(delayedRes.cached).toBe(true);
+    expect(delayedRes.evaluation?.scanMode).toBe('full');
+    expect((await repo.getTenantById(tenant.id))!.monthlyTicketCount).toBe(quotaBeforeDelayed);
+
+    // Step 3: Verify Auto-Redact internal note in pii_only mode omits "QA Score"
+    const defRubric = await repo.getDefaultRubric(tenant.id);
+    await repo.updateRubric(tenant.id, defRubric.id, {
+      ...defRubric,
+      piiConfig: {
+        ...defRubric.piiConfig,
+        autoRedactEnabled: true,
+        autoRedactAcknowledgedIrreversible: true,
+        autoRedactThreshold: 0.95,
+      },
+    });
+    const autoRedactNotes: string[] = [];
+    const mockAutoRedactZdFetch: typeof fetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes('/api/v2/comment_redactions/') && init?.method === 'PUT') {
+        return new Response(JSON.stringify({ comment: { id: 6001 } }), { status: 200 });
+      }
+      if (u.includes('/tags.json')) {
+        return new Response(JSON.stringify({ tags: [] }), { status: 200 });
+      }
+      if (/\/tickets\/\d+\.json/.test(u) && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body ?? '{}')) as {
+          ticket?: { comment?: { body?: string } };
+        };
+        if (body.ticket?.comment?.body) {
+          autoRedactNotes.push(body.ticket.comment.body);
+        }
+        return new Response(JSON.stringify({ ticket: { id: 778 } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    };
+    const highConfGemini = {
+      evaluate: async () => ({
+        response: {
+          answers: {
+            pii_credit_card: { type: 'noul' as const, noul: 0.99, confidence: 0.98 },
+            pii_severity: { type: 'choice' as const, choice: 'critical', confidence: 0.98 },
+          },
+          usage: { input_tokens: 800, output_tokens: 0 },
+        },
+        modelUsed: 'gemini-decision-1',
+        inputTokens: 800,
+        latencyMs: 120,
+        usedFallback: false,
+      }),
+    } as unknown as GeminiDecisionEngine;
+
+    const autoRedactOrch = new EvaluationOrchestrator(
+      repo,
+      highConfGemini,
+      new ZendeskClient(cfg, repo, mockAutoRedactZdFetch),
+    );
+    const hydratedTenant = (await repo.getTenantById(tenant.id))!;
+    const arOutcome = await autoRedactOrch.evaluateBundle(hydratedTenant, {
+      ticketId: '778',
+      assigneeId: '901',
+      lastCommentId: '6001',
+      transcriptText: '',
+      attachments: [
+        {
+          attachmentId: '8802',
+          commentId: '6001',
+          filename: 'card.png',
+          contentUrl: 'https://open-pii-org.zendesk.com/attachments/token/xyz/?name=card.png',
+          mimeType: 'image/png',
+          bytes: validPng,
+        },
+      ],
+      writeBackToZendesk: true,
+      triggerSource: 'webhook',
+      scanMode: 'pii_only',
+    });
+    expect(arOutcome.autoRedactedAttachmentIds).toEqual(['8802']);
+    expect(autoRedactNotes).toHaveLength(1);
+    expect(autoRedactNotes[0]).toContain('Attachment auto-redacted');
+    expect(autoRedactNotes[0]).toContain('permanently removed');
+    expect(autoRedactNotes[0]).not.toContain('QA Score');
+
+    // Step 4: pii_only with 0 scannable attachments skips cleanly at 0 quota
+    const quotaBeforeSkip = (await repo.getTenantById(tenant.id))!.monthlyTicketCount;
+    const skipOutcome = await autoRedactOrch.evaluateBundle(hydratedTenant, {
+      ticketId: '779',
+      assigneeId: '901',
+      lastCommentId: '6002',
+      transcriptText: '',
+      attachments: [],
+      writeBackToZendesk: true,
+      triggerSource: 'webhook',
+      scanMode: 'pii_only',
+    });
+    expect(skipOutcome.skipped).toBe(true);
+    expect(skipOutcome.skipReason).toBe('no_scannable_attachments');
+    expect((await repo.getTenantById(tenant.id))!.monthlyTicketCount).toBe(quotaBeforeSkip);
+
+    // Silence unused-variable lint if needed
+    expect(appliedTagSnapshots.length).toBeGreaterThan(0);
+    attachmentDeleted = true;
+    expect(attachmentDeleted).toBe(true);
+  });
 });

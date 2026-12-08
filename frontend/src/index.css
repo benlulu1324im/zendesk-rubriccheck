@@ -589,6 +589,72 @@ html.zaf-sidebar-mode body {
   padding-bottom: 18px;
 }
 
+/* Open-Ticket Real-Time PII Guardrail State (pii_only before solve) */
+.sb-pii-only-block {
+  border-bottom: none;
+}
+
+.sb-pii-only-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.sb-pii-only-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.sb-pii-only-icon.safe {
+  background: var(--zd-success-soft);
+  color: var(--zd-success-fg);
+}
+
+.sb-pii-only-icon.danger {
+  background: var(--zd-danger-soft);
+  color: var(--zd-danger-fg);
+}
+
+.sb-pii-only-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.sb-pii-only-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sb-pii-only-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--zd-fg-default);
+  line-height: 1.3;
+}
+
+.sb-pii-only-sub {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--zd-fg-subtle);
+  line-height: 1.4;
+}
+
+.sb-pii-only-cta {
+  width: 100%;
+  margin-top: 14px;
+  justify-content: center;
+}
+
 /* Score Hero */
 .sb-score-row {
   display: flex;
@@ -891,6 +957,10 @@ html.zaf-sidebar-mode body {
   flex-wrap: wrap;
 }
 
+.sb-footer-actions-compact {
+  margin-top: 0;
+}
+
 /* ==========================================================================
    NAV BAR DASHBOARD (Linear / Stripe / Garden v9 Precision)
    ========================================================================== */
@@ -1122,7 +1192,7 @@ html.zaf-sidebar-mode body {
   color: var(--zd-fg-subtle);
 }
 
-/* KPI Band (4 crisp columns, hairline dividers) */
+/* KPI Band (4 crisp columns for admins, 3 quality columns for agents) */
 .kpi-band {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1131,6 +1201,10 @@ html.zaf-sidebar-mode body {
   border-radius: var(--zd-radius-md);
   margin-bottom: 20px;
   overflow: hidden;
+}
+
+.kpi-band.kpi-band-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .kpi-cell {
@@ -2466,10 +2540,20 @@ html.zaf-sidebar-mode .toast-banner {
   .kpi-band {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .kpi-band.kpi-band-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
   .kpi-cell {
     border-bottom: 1px solid var(--zd-border-subtle);
   }
   .kpi-cell:nth-child(2n) {
+    border-right: none;
+  }
+  .kpi-band.kpi-band-3 .kpi-cell {
+    border-bottom: none;
+    border-right: 1px solid var(--zd-border-subtle);
+  }
+  .kpi-band.kpi-band-3 .kpi-cell:last-child {
     border-right: none;
   }
 }
@@ -2488,14 +2572,21 @@ html.zaf-sidebar-mode .toast-banner {
     padding: 14px;
   }
   .kpi-band,
+  .kpi-band.kpi-band-3,
   .field-grid,
   .pricing-grid,
   .toggle-grid,
   .pii-only-grid {
     grid-template-columns: 1fr;
   }
-  .kpi-cell {
+  .kpi-cell,
+  .kpi-band.kpi-band-3 .kpi-cell {
     border-right: none;
+    border-bottom: 1px solid var(--zd-border-subtle);
+  }
+  .kpi-cell:last-child,
+  .kpi-band.kpi-band-3 .kpi-cell:last-child {
+    border-bottom: none;
   }
   .toggle-item {
     padding: 11px 0;

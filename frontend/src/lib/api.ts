@@ -74,6 +74,13 @@ export interface OverviewDTO {
   openPiiFindings: PiiFindingDTO[];
 }
 
+export interface TicketQuotaDTO {
+  exhausted: boolean;
+  used?: number;
+  limit?: number;
+  planTier?: PlanTier;
+}
+
 export interface BillingConfigDTO {
   environment: 'sandbox' | 'production';
   checkoutUrl?: string;
@@ -129,20 +136,29 @@ export class ApiClient {
     return (await res.json()) as T;
   }
 
-  static async bootstrapDevSession(subdomain = 'acme-support'): Promise<{
+  static async bootstrapDevSession(
+    subdomain = 'acme-support',
+    userRole?: 'admin' | 'agent',
+  ): Promise<{
     token: string;
     subdomain: string;
     planTier: PlanTier;
+    userRole?: 'admin' | 'agent';
   }> {
     const res = await fetch('/api/session/dev', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ subdomain }),
+      body: JSON.stringify({ subdomain, ...(userRole ? { userRole } : {}) }),
     });
     if (!res.ok) {
       throw new Error('Unable to initialize session');
     }
-    return (await res.json()) as { token: string; subdomain: string; planTier: PlanTier };
+    return (await res.json()) as {
+      token: string;
+      subdomain: string;
+      planTier: PlanTier;
+      userRole?: 'admin' | 'agent';
+    };
   }
 
   getOverview() {
@@ -153,7 +169,11 @@ export class ApiClient {
     return this.request<{
       evaluation: EvaluationDTO | null;
       piiFindings: PiiFindingDTO[];
-      quota: { used: number; limit: number; planTier: PlanTier };
+      currentUser?: {
+        role: 'admin' | 'agent';
+        name: string;
+      };
+      quota: TicketQuotaDTO;
     }>(`/api/tickets/${encodeURIComponent(ticketId)}/evaluation`);
   }
 
@@ -162,7 +182,7 @@ export class ApiClient {
       evaluation: EvaluationDTO | null;
       piiFindings: PiiFindingDTO[];
       cached?: boolean;
-      quota: { used: number; limit: number };
+      quota: TicketQuotaDTO;
     }>(`/api/tickets/${encodeURIComponent(ticketId)}/evaluate`, {
       method: 'POST',
       body: JSON.stringify({ rubricId }),
@@ -190,7 +210,7 @@ export class ApiClient {
       evaluation: EvaluationDTO | null;
       piiFindings: PiiFindingDTO[];
       cached?: boolean;
-      quota: { used: number; limit: number };
+      quota: TicketQuotaDTO;
     }>('/api/tickets/simulate', {
       method: 'POST',
       body: JSON.stringify(payload),

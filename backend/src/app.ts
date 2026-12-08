@@ -7,6 +7,7 @@ import {
   RUBRIC_TEMPLATES,
   RubricInputSchema,
   isValidZendeskSubdomain,
+  type ScanMode,
 } from '@rubriccheck/shared';
 import { z } from 'zod';
 import type { AppConfig } from './config.js';
@@ -300,6 +301,28 @@ export function createApp(deps: AppDependencies) {
 
   function isAdmin(claims: SessionClaims): boolean {
     return claims.userRole === 'admin';
+  }
+
+  function buildClientQuota(
+    tenant: TenantRecord,
+    admin: boolean,
+    usedOverride?: number,
+    limitOverride?: number,
+  ):
+    | { used: number; limit: number; planTier: TenantRecord['planTier']; exhausted: boolean }
+    | { exhausted: boolean } {
+    const used = usedOverride ?? tenant.monthlyTicketCount;
+    const limit = limitOverride ?? PLAN_CATALOG[tenant.planTier].monthlyTicketLimit;
+    const exhausted = used >= limit;
+    if (admin) {
+      return {
+        used,
+        limit,
+        planTier: tenant.planTier,
+        exhausted,
+      };
+    }
+    return { exhausted };
   }
 
   // ZAF signedUrls entrypoints (POST with RS256 signed JWT in form body `token`)
@@ -724,6 +747,7 @@ export function createApp(deps: AppDependencies) {
     if (!SAFE_DOC_ID_REGEX.test(ticketId)) {
       return c.json({ error: 'Invalid ticket ID' }, 400);
     }
+    const admin = isAdmin(auth.claims);
     const [evaluation, piiFindings] = await Promise.all([
       repo.getLatestEvaluationForTicket(auth.tenant.id, ticketId),
       repo.listPiiFindingsForTicket(auth.tenant.id, ticketId),
@@ -731,17 +755,18 @@ export function createApp(deps: AppDependencies) {
     return c.json({
       evaluation,
       piiFindings,
-      quota: {
-        used: auth.tenant.monthlyTicketCount,
-        limit: PLAN_CATALOG[auth.tenant.planTier].monthlyTicketLimit,
-        planTier: auth.tenant.planTier,
+      currentUser: {
+        role: admin ? 'admin' : 'agent',
+        name: auth.claims.userName,
       },
+      quota: buildClientQuota(auth.tenant, admin),
     });
   });
 
   app.post('/api/tickets/:ticketId/evaluate', async (c) => {
     const auth = await requireSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+    const admin = isAdmin(auth.claims);
     const ticketId = c.req.param('ticketId');
     if (!NUMERIC_TICKET_ID_REGEX.test(ticketId)) {
       return c.json({ error: 'Valid numeric Zendesk ticket ID is required' }, 400);
@@ -756,17 +781,32 @@ export function createApp(deps: AppDependencies) {
         const outcome = await orchestrator.evaluateLiveZendeskTicket(auth.tenant, ticketId, {
           rubricId: body.rubricId,
           triggerSource: 'manual',
+          scanMode: 'full',
         });
-        return c.json(outcome);
+        return c.json({
+          ...outcome,
+          quota: buildClientQuota(auth.tenant, admin, outcome.quota.used, outcome.quota.limit),
+        });
       }
       return c.json(
         {
-          error:
-            'Zendesk workspace is not connected yet. Connect Zendesk in Billing to enable live ticket scans.',
+          error: admin
+            ? 'Zendesk workspace is not connected yet. Connect Zendesk in Billing to enable live ticket scans.'
+            : 'Zendesk workspace is not connected yet. Contact your Zendesk admin to connect the app.',
         },
         409,
       );
     } catch (err) {
+      if (err instanceof QuotaExceededError && !admin) {
+        return c.json(
+          {
+            error: 'Monthly evaluation limit reached · Contact your Zendesk admin',
+            code: 'QUOTA_EXCEEDED',
+            requestId: generateRequestId(),
+          },
+          402,
+        );
+      }
       const res = buildSanitizedErrorResponse(err, {
         requestId: generateRequestId(),
         route: '/api/tickets/:ticketId/evaluate',
@@ -883,6 +923,7 @@ export function createApp(deps: AppDependencies) {
       const isPiiOnly = parsed.data.transcriptText.trim().length === 0 && attachments.length > 0;
       const transcriptText = isPiiOnly ? '' : parsed.data.transcriptText;
 
+      const admin = isAdmin(auth.claims);
       const outcome = await orchestrator.evaluateBundle(auth.tenant, {
         ticketId,
         assigneeId,
@@ -898,8 +939,21 @@ export function createApp(deps: AppDependencies) {
         triggerSource: 'simulate',
         scanMode: isPiiOnly ? 'pii_only' : 'full',
       });
-      return c.json(outcome);
+      return c.json({
+        ...outcome,
+        quota: buildClientQuota(auth.tenant, admin, outcome.quota.used, outcome.quota.limit),
+      });
     } catch (err) {
+      if (err instanceof QuotaExceededError && !isAdmin(auth.claims)) {
+        return c.json(
+          {
+            error: 'Monthly evaluation limit reached · Contact your Zendesk admin',
+            code: 'QUOTA_EXCEEDED',
+            requestId,
+          },
+          402,
+        );
+      }
       const res = buildSanitizedErrorResponse(err, {
         requestId,
         route: '/api/tickets/simulate',
@@ -1205,14 +1259,21 @@ export function createApp(deps: AppDependencies) {
       return c.json({ ok: true, queued: false, reason: 'oauth_not_connected' });
     }
 
-    const scanKey = `${tenant.id}:${ticketId}`;
+    const ticketIsSolvedOrClosed =
+      isSolvedOrClosed || detailStatus === 'solved' || detailStatus === 'closed';
+    const webhookScanMode: ScanMode = ticketIsSolvedOrClosed ? 'full' : 'pii_only';
+
+    const scanKey = `${tenant.id}:${ticketId}:${webhookScanMode}`;
     if (inflightTicketScans.has(scanKey) && !isAttachmentEvent) {
       return c.json({ ok: true, deduplicated: true });
     }
 
     let quotaExceeded = false;
     const evalPromise = orchestrator
-      .evaluateLiveZendeskTicket(tenant, ticketId, { triggerSource: 'webhook' })
+      .evaluateLiveZendeskTicket(tenant, ticketId, {
+        triggerSource: 'webhook',
+        scanMode: webhookScanMode,
+      })
       .catch((err) => {
         if (err instanceof QuotaExceededError) {
           quotaExceeded = true;

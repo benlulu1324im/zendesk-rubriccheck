@@ -300,14 +300,14 @@ export function Dashboard({
     setLoading(true);
     setError(null);
     try {
-      const [ov, rubRes, tplRes, billRes] = await Promise.all([
+      const [ov, rubRes, tplRes] = await Promise.all([
         opts?.skipOverview && overview ? Promise.resolve(overview) : api.getOverview(),
         api.listRubrics(),
         api.listTemplates(),
-        api.getBillingConfig(),
       ]);
+      const billRes = ov.currentUser?.role === 'admin' ? await api.getBillingConfig() : null;
       const syncedOverview: OverviewDTO =
-        billRes.scheduledCancelAt !== undefined && ov
+        billRes && billRes.scheduledCancelAt !== undefined && ov
           ? {
               ...ov,
               tenant: {
@@ -353,6 +353,13 @@ export function Dashboard({
   const currentPlanDef = overview ? PLAN_CATALOG[overview.tenant.planTier] : PLAN_CATALOG.free;
   const isAdmin = overview?.currentUser?.role === 'admin';
   const canManageBilling = billing?.canManageBilling ?? isAdmin;
+  const effectiveTab: DashTab = !isAdmin && activeTab === 'billing' ? 'overview' : activeTab;
+
+  useEffect(() => {
+    if (overview && !isAdmin && activeTab === 'billing') {
+      onTabChange('overview');
+    }
+  }, [overview, isAdmin, activeTab, onTabChange]);
   const isAttachmentOnlyInput = Boolean(simFile && simTranscript.trim().length === 0);
   const quotaPct = overview
     ? Math.min(
@@ -843,19 +850,24 @@ export function Dashboard({
           )}
 
           <nav className="dash-nav" aria-label="Dashboard sections">
-            {(
-              [
-                ['overview', 'Overview'],
-                ['rubrics', 'Rubrics'],
-                ['tester', 'Manual Scan'],
-                ['billing', 'Billing'],
-              ] as const
+            {(isAdmin
+              ? ([
+                  ['overview', 'Overview'],
+                  ['rubrics', 'Rubrics'],
+                  ['tester', 'Manual Scan'],
+                  ['billing', 'Billing'],
+                ] as const)
+              : ([
+                  ['overview', 'Overview'],
+                  ['rubrics', 'Rubrics'],
+                  ['tester', 'Manual Scan'],
+                ] as const)
             ).map(([id, label]) => (
               <button
                 key={id}
                 type="button"
-                className={`dash-tab ${activeTab === id ? 'active' : ''}`}
-                aria-current={activeTab === id ? 'page' : undefined}
+                className={`dash-tab ${effectiveTab === id ? 'active' : ''}`}
+                aria-current={effectiveTab === id ? 'page' : undefined}
                 onClick={() => onTabChange(id)}
               >
                 {label}
@@ -918,7 +930,7 @@ export function Dashboard({
           overview && (
             <>
               {/* ===================== TAB 1: OVERVIEW ===================== */}
-              {activeTab === 'overview' && (
+              {effectiveTab === 'overview' && (
                 <>
                   <div className="page-head">
                     <h1 className="page-title">Overview</h1>
@@ -940,8 +952,11 @@ export function Dashboard({
                     )}
                   </div>
 
-                  {/* 4-column KPI Band */}
-                  <section className="kpi-band" aria-label="Workspace metrics">
+                  {/* KPI Band: 4 columns for admins, 3 quality columns for agents */}
+                  <section
+                    className={`kpi-band ${isAdmin ? '' : 'kpi-band-3'}`}
+                    aria-label="Workspace metrics"
+                  >
                     <div className="kpi-cell">
                       <div className="kpi-label">Average score</div>
                       <div className="kpi-value num">
@@ -978,32 +993,34 @@ export function Dashboard({
                       <div className="kpi-sub num">{overview.metrics.redactedCount} redacted</div>
                     </div>
 
-                    <div className="kpi-cell">
-                      <div className="kpi-label kpi-label-inline">
-                        <span>Monthly quota · {currentPlanDef.name}</span>
-                        <InfoTooltip
-                          label="Monthly quota details"
-                          text="Counts unique ticket evaluations each billing month. Re-scanning an unchanged ticket uses cached results at 0 quota."
-                        />
+                    {isAdmin && (
+                      <div className="kpi-cell">
+                        <div className="kpi-label kpi-label-inline">
+                          <span>Monthly quota · {currentPlanDef.name}</span>
+                          <InfoTooltip
+                            label="Monthly quota details"
+                            text="Counts unique ticket evaluations each billing month. Re-scanning an unchanged ticket uses cached results at 0 quota."
+                          />
+                        </div>
+                        <div className="kpi-value num">
+                          {overview.tenant.monthlyTicketCount.toLocaleString()}
+                          <span style={{ fontSize: 14, fontWeight: 500, color: 'var(--zd-fg-muted)' }}>
+                            /{overview.tenant.monthlyTicketLimit.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="sb-meter" style={{ marginTop: 9 }}>
+                          <div
+                            className="sb-meter-fill"
+                            style={{
+                              width: `${quotaPct}%`,
+                              minWidth: overview.tenant.monthlyTicketCount > 0 ? 6 : 0,
+                              background:
+                                quotaPct >= 90 ? 'var(--zd-danger-bg)' : 'var(--zd-meter-primary)',
+                            }}
+                          />
+                        </div>
                       </div>
-                      <div className="kpi-value num">
-                        {overview.tenant.monthlyTicketCount.toLocaleString()}
-                        <span style={{ fontSize: 14, fontWeight: 500, color: 'var(--zd-fg-muted)' }}>
-                          /{overview.tenant.monthlyTicketLimit.toLocaleString()}
-                        </span>
-                      </div>
-                      <div className="sb-meter" style={{ marginTop: 9 }}>
-                        <div
-                          className="sb-meter-fill"
-                          style={{
-                            width: `${quotaPct}%`,
-                            minWidth: overview.tenant.monthlyTicketCount > 0 ? 6 : 0,
-                            background:
-                              quotaPct >= 90 ? 'var(--zd-danger-bg)' : 'var(--zd-meter-primary)',
-                          }}
-                        />
-                      </div>
-                    </div>
+                    )}
                   </section>
 
                   {/* Open PII Queue */}
@@ -1468,7 +1485,7 @@ export function Dashboard({
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                       <h1 className="page-title">Rubrics</h1>
                       <span className="badge badge-neutral num">
-                        {currentPlanDef.maxRubrics >= 100
+                        {!isAdmin || currentPlanDef.maxRubrics >= 100
                           ? `${rubrics.length} active`
                           : `${rubrics.length}/${currentPlanDef.maxRubrics}`}
                       </span>
@@ -2831,7 +2848,7 @@ export function Dashboard({
               )}
 
               {/* ===================== TAB 4: BILLING ===================== */}
-              {activeTab === 'billing' && billing && (
+              {isAdmin && effectiveTab === 'billing' && billing && (
                 <>
                   <div className="page-head">
                     <h1 className="page-title">Billing</h1>

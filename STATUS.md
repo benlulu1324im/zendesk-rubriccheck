@@ -1,16 +1,16 @@
 # RubricCheck QA (Lu Flow) — Status
-- **Last Updated:** 2026-12-08 03:02
-- **Current Phase:** Stage 4 — Stress-Tested & Polished v1.0 Live (`v29`), In Zendesk Review (`app_id: 1324967`)
+- **Last Updated:** 2026-12-08 03:57
+- **Current Phase:** Stage 4 — Final v1.0 Live (`v30`), In Zendesk Review (`app_id: 1324967`)
 - **Health:** GREEN
-- **Guardrails Check:** `0` touches to `../luflow-pay`, `../luflow-site`, Paddle Live, Framer, SheetProof, Stem Rescue, Marketplace Portal, or `zaf-app/` | `ZENDESK_APP_ID=1324967,1320392` + 3 Marketplace headers preserved | `d3v-luflow` restored clean on `scale` (`7/15,000`, `Cancels Jan 7, 2027`, `0` test artifacts) | `0` secrets in git/logs/STATUS/chat
+- **Guardrails Check:** `0` touches to `../luflow-pay`, `../luflow-site`, Paddle Live, Framer, SheetProof, Stem Rescue, Marketplace Portal, or `zaf-app/` | `ZENDESK_APP_ID=1324967,1320392` + 3 Marketplace headers preserved | `d3v-luflow` clean on `scale` (`13/15,000`, `Cancels Jan 7, 2027`, `0` test artifacts) | `0` secrets in git/logs/STATUS/chat
 - **Completed:**
-  - **User Feedback Fixes (`v28` -> `v29`):** Built portal-based searchable `RubricSelect` dropdown (scales cleanly 1–500 rubrics), fixed React stale-closure blank-tab bug on rubric deletion, simplified Auto-Redact confirmation (threshold `95%–99%` + checkbox, no phrase typing), and made all `Recent evaluations` rows fully clickable (Zendesk `routeTo` ticket+sidebar for tickets, breakdown modal for manual scans)
-  - **Real-World Admin Stress Test (9 Live Multi-Industry Tickets + 5 Hardening Fixes):** Tested live E-Commerce PNG, Rude Critical Fail, Multi-Attachment clean+dirty pinpoint + 1-click Redact, 2-Page PDF secret scan, Text-Only PII Dismiss, Hebrew/Emoji/Formula-Injection CSV, Minimal ticket, Opt-in Auto-Redact 95%, Live Solve Webhook, `pii_only` Manual Scan & Cache (`0` quota) -> fixed field-specific rubric validation errors, added in-flight evaluation coalescing, eliminated duplicate Zendesk PII notes + tailored text-only `Next step`, added `Resolved` PII badge in Overview, and centered narrow-sidebar toasts
-  - **Verified Production Rollout (`rubriccheck-qa-00032-zex`, `v29`):** `37/37` Vitest (`5` shared + `32` backend) + `typecheck` + `build` + zero-leak scan green; Canary -> 100% traffic promoted; `0` `ERROR`/`5xx` logs; all temporary tickets `#21`–`#29`, temp rubrics, and test records cleaned up
+  - **Agent vs. Admin Isolation (`v30`, A.1):** `GET /api/tickets/:ticketId/evaluation` (and evaluate/simulate) return `currentUser.role` and mask `planTier`/`used`/`limit` to `{ exhausted }` only for `agent`; Sidebar hides plan/quota/bar/`Upgrade` from `agent` (calm admin-contact message on quota exhaustion); Dashboard hides `Billing` tab (auto-fallback to `Overview`) and `Monthly quota` KPI card (`3`-column quality band across desktop/tablet/mobile)
+  - **Real-Time Open-Ticket `pii_only` (`v30`, A.2):** Open-ticket attachment webhooks run `scanMode: 'pii_only'` (instant PII alert/Auto-Redact, zero premature QA score/tags, omits `QA Score` from `pii_only` Auto-Redact notes, skips 0-media files at 0 quota, never overwrites newer `full` evals); Sidebar renders crisp `PII Guardrail scanned · QA score runs on solve.` + `Run full QA now` CTA and automatically upgrades to `full` QA on `Solved`
+  - **Verified Canary -> 100% Rollout (`rubriccheck-qa-00034-jop`, `v30`):** `39/39` Vitest (`5` shared + `34` backend) + `typecheck` + `build` + zero-leak scan green; Canary A.1 + multi-viewport browser QA + live `d3v-luflow` open-ticket PDF (`pii_only`) -> `Solved` (`full`) real webhook E2E passed 100%; `0` `ERROR`/`5xx` logs; temp ticket `#30` & Firestore records cleaned
 - **In Progress:** Zendesk Marketplace app review queue (`app_id: 1324967`)
 - **Blockers / Waiting on User:** Waiting for Zendesk Marketplace reviewer feedback / approval email
 - **Live Links & Artifacts:**
-  - Cloud Run Production: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00032-zex`, `ZENDESK_APP_ID=1324967,1320392`)
+  - Cloud Run Production: `https://rubriccheck-qa-118913222926.us-central1.run.app` (`rubriccheck-qa-00034-jop`, `ZENDESK_APP_ID=1324967,1320392`)
   - Zendesk Marketplace Portal: `https://apps.zendesk.com/apps` (Org `8639`, Public App ID `1324967`, Global OAuth `zdg-rubriccheck-qa`)
   - Live Checkout (`luflow-pay`): `https://pay.luflow.dev/checkout/rubriccheck` | Product Site (`luflow-site`): `https://luflow.dev/rubriccheck/`
   - Repo: `https://github.com/benlulu1324im/zendesk-rubriccheck` (`main`)
